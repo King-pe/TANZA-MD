@@ -9,7 +9,7 @@ function normalizePhone(input) {
   return digits;
 }
 
-const MENU_IMAGE_FILE = path.join(process.cwd(), 'public', 'assets', 'aistudio', 'image_3181a184.png');
+const MENU_IMAGE_FILE = path.join(process.cwd(), 'public', 'assets', 'kazamoyo', 'image_3181a184.png');
 
 const config = {
   botName: 'Tanza-MD',
@@ -20,7 +20,7 @@ const config = {
   deployedUrl: (process.env.DEPLOYED_URL || process.env.RENDER_EXTERNAL_URL || '').trim(),
   pingIntervalMs: Math.max(60000, Number(process.env.PING_INTERVAL_MS) || 240000),
   menuImageFile: MENU_IMAGE_FILE,
-  menuImagePublicPath: '/assets/aistudio/image_3181a184.png',
+  menuImagePublicPath: '/assets/kazamoyo/image_3181a184.png',
   thumbImageUrl: (process.env.THUMB_IMAGE || '').trim(),
   tanzaAi: {
     baseUrl: (process.env.TANZA_AI_BASE_URL || 'https://www.ptaditech.xyz/api/v1').replace(/\/+$/, ''),
