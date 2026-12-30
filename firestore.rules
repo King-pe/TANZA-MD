@@ -1,0 +1,439 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'peterjoram21@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 40));
+    }
+
+    function isHttpUrlOrEmpty(val, maxLen) {
+      return val is string && val.size() <= maxLen && (val == '' || val.matches('^https?://.+'));
+    }
+
+    // --- Validation Blueprints (no existing()/diff() inside helpers) ---
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStringBounded(data.email, 3, 160)
+        && data.role in ['owner', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminSecurityConfig(data) {
+      return data.keys().hasAll(['passcodeHash', 'passcodeConfigured', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['passcodeHash', 'passcodeConfigured', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isStringBounded(data.passcodeHash, 32, 300)
+        && data.passcodeHash.matches('^[a-f0-9]+:[a-f0-9]+$')
+        && data.passcodeConfigured is bool
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBotGlobalSettings(data) {
+      return data.keys().hasAll(['mode', 'prefix', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'botName', 'mode', 'prefix', 'ownerNumber', 'deployedUrl', 'pingIntervalMs',
+          'menuImage', 'react', 'statusview', 'statuscomment', 'statusreply',
+          'autoAiPrivate', 'autoAiGroup', 'antiKickEnabled', 'autoRejoinEnabled',
+          'antiRogueAdminEnabled', 'ruleModerationEnabled', 'blockLinks',
+          'warningLimit', 'allowOwnerBypassProtection', 'bannedWords',
+          'pairedAiUsers', 'ownerUid', 'updatedAt'
+        ])
+        && data.mode in ['private', 'public']
+        && isStringBounded(data.prefix, 1, 3)
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.updatedAt is timestamp
+        && (!('botName' in data) || isStringBounded(data.botName, 1, 64))
+        && (!('ownerNumber' in data) || (isStringBounded(data.ownerNumber, 0, 20) && data.ownerNumber.matches('^[0-9]*$')))
+        && (!('deployedUrl' in data) || isHttpUrlOrEmpty(data.deployedUrl, 300))
+        && (!('pingIntervalMs' in data) || (data.pingIntervalMs is int && data.pingIntervalMs >= 60000 && data.pingIntervalMs <= 3600000))
+        && (!('menuImage' in data) || isStringBounded(data.menuImage, 0, 300))
+        && (!('react' in data) || data.react is bool)
+        && (!('statusview' in data) || data.statusview is bool)
+        && (!('statuscomment' in data) || data.statuscomment is bool)
+        && (!('statusreply' in data) || isStringBounded(data.statusreply, 0, 200))
+        && (!('autoAiPrivate' in data) || data.autoAiPrivate is bool)
+        && (!('autoAiGroup' in data) || data.autoAiGroup is bool)
+        && (!('antiKickEnabled' in data) || data.antiKickEnabled is bool)
+        && (!('autoRejoinEnabled' in data) || data.autoRejoinEnabled is bool)
+        && (!('antiRogueAdminEnabled' in data) || data.antiRogueAdminEnabled is bool)
+        && (!('ruleModerationEnabled' in data) || data.ruleModerationEnabled is bool)
+        && (!('blockLinks' in data) || data.blockLinks is bool)
+        && (!('warningLimit' in data) || (data.warningLimit is int && data.warningLimit >= 1 && data.warningLimit <= 10))
+        && (!('allowOwnerBypassProtection' in data) || data.allowOwnerBypassProtection is bool)
+        && (!('bannedWords' in data) || isBoundedStringArray(data.bannedWords, 100))
+        && (!('pairedAiUsers' in data) || isBoundedStringArray(data.pairedAiUsers, 100));
+    }
+
+    function isValidDeviceStatus(data) {
+      return data.keys().hasAll(['connected', 'connectionStatus', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'connected', 'connectionStatus', 'browserLabel', 'phone',
+          'name', 'lastError', 'sessionPersisted', 'ownerUid', 'updatedAt'
+        ])
+        && data.connected is bool
+        && isStringBounded(data.connectionStatus, 1, 64)
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.updatedAt is timestamp
+        && (!('browserLabel' in data) || isStringBounded(data.browserLabel, 0, 80))
+        && (!('phone' in data) || (isStringBounded(data.phone, 0, 20) && data.phone.matches('^[0-9]*$')))
+        && (!('name' in data) || isStringBounded(data.name, 0, 80))
+        && (!('lastError' in data) || isStringBounded(data.lastError, 0, 300))
+        && (!('sessionPersisted' in data) || data.sessionPersisted is bool);
+    }
+
+    function isValidPingTarget(data) {
+      return data.keys().hasAll(['label', 'url', 'enabled', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'label', 'url', 'enabled', 'lastStatus', 'lastLatencyMs',
+          'lastOk', 'lastCheckedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.label, 1, 60)
+        && isStringBounded(data.url, 8, 300)
+        && data.url.matches('^https?://.+')
+        && data.enabled is bool
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('lastStatus' in data) || (data.lastStatus is int && data.lastStatus >= 0 && data.lastStatus <= 599))
+        && (!('lastLatencyMs' in data) || (data.lastLatencyMs is int && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 60000))
+        && (!('lastOk' in data) || data.lastOk is bool)
+        && (!('lastCheckedAt' in data) || isStringBounded(data.lastCheckedAt, 0, 64));
+    }
+
+    function isValidPingLog(data) {
+      return data.keys().hasAll(['label', 'url', 'statusCode', 'latencyMs', 'ok', 'checkedAt', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['targetId', 'label', 'url', 'statusCode', 'latencyMs', 'ok', 'error', 'checkedAt', 'ownerUid', 'createdAt'])
+        && (!('targetId' in data) || isValidId(data.targetId))
+        && isStringBounded(data.label, 0, 60)
+        && isStringBounded(data.url, 0, 300)
+        && data.statusCode is int && data.statusCode >= 0 && data.statusCode <= 599
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000
+        && data.ok is bool
+        && (!('error' in data) || isStringBounded(data.error, 0, 200))
+        && isStringBounded(data.checkedAt, 1, 64)
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGroupGuard(data) {
+      return data.keys().hasAll(['groupJid', 'subject', 'lockdownActive', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly(['groupJid', 'subject', 'lockdownActive', 'suspendedCount', 'apologyCount', 'ownerUid', 'updatedAt'])
+        && isStringBounded(data.groupJid, 5, 120)
+        && isStringBounded(data.subject, 0, 120)
+        && data.lockdownActive is bool
+        && (!('suspendedCount' in data) || (data.suspendedCount is int && data.suspendedCount >= 0 && data.suspendedCount <= 1000))
+        && (!('apologyCount' in data) || (data.apologyCount is int && data.apologyCount >= 0 && data.apologyCount <= 1000))
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSuspendedAdmin(data) {
+      return data.keys().hasAll(['phone', 'role', 'apologized', 'restored', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['phone', 'role', 'apologized', 'apologyText', 'restored', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isStringBounded(data.phone, 6, 20)
+        && data.phone.matches('^[0-9]+$')
+        && data.role in ['offender', 'lockdown']
+        && data.apologized is bool
+        && (!('apologyText' in data) || isStringBounded(data.apologyText, 0, 300))
+        && data.restored is bool
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBannedUser(data) {
+      return data.keys().hasAll(['phone', 'banReason', 'banned', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['phone', 'banReason', 'warnings', 'banned', 'apologyPending', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isStringBounded(data.phone, 6, 20)
+        && data.phone.matches('^[0-9]+$')
+        && isStringBounded(data.banReason, 1, 200)
+        && (!('warnings' in data) || (data.warnings is int && data.warnings >= 0 && data.warnings <= 100))
+        && data.banned is bool
+        && (!('apologyPending' in data) || data.apologyPending is bool)
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiStudioLog(data) {
+      return data.keys().hasAll(['endpointId', 'method', 'path', 'status', 'latencyMs', 'ok', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['endpointId', 'method', 'path', 'status', 'latencyMs', 'ok', 'ownerUid', 'createdAt'])
+        && isValidId(data.endpointId)
+        && data.method in ['GET', 'POST']
+        && isStringBounded(data.path, 1, 120)
+        && data.status is int && data.status >= 0 && data.status <= 599
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000
+        && data.ok is bool
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().uid == adminUid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && isAdmin()
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /adminConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'security' && isAdmin();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(configId)
+        && configId == 'security'
+        && isValidAdminSecurityConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(configId)
+        && configId == 'security'
+        && isValidAdminSecurityConfig(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['passcodeHash', 'passcodeConfigured', 'updatedAt']);
+      allow delete: if isValidId(configId) && configId == 'security' && isAdmin();
+    }
+
+    match /botSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global' && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == 'global'
+        && isValidBotGlobalSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == 'global'
+        && isValidBotGlobalSettings(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'botName', 'mode', 'prefix', 'ownerNumber', 'deployedUrl', 'pingIntervalMs',
+          'menuImage', 'react', 'statusview', 'statuscomment', 'statusreply',
+          'autoAiPrivate', 'autoAiGroup', 'antiKickEnabled', 'autoRejoinEnabled',
+          'antiRogueAdminEnabled', 'ruleModerationEnabled', 'blockLinks',
+          'warningLimit', 'allowOwnerBypassProtection', 'bannedWords',
+          'pairedAiUsers', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && settingId == 'global' && isAdmin();
+    }
+
+    match /deviceStatus/{deviceId} {
+      allow get: if isValidId(deviceId) && deviceId == 'whatsapp' && isAdmin();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(deviceId)
+        && deviceId == 'whatsapp'
+        && isValidDeviceStatus(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(deviceId)
+        && deviceId == 'whatsapp'
+        && isValidDeviceStatus(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'connected', 'connectionStatus', 'browserLabel', 'phone',
+          'name', 'lastError', 'sessionPersisted', 'updatedAt'
+        ]);
+      allow delete: if isValidId(deviceId) && deviceId == 'whatsapp' && isAdmin();
+    }
+
+    match /pingTargets/{targetId} {
+      allow get: if isValidId(targetId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(targetId)
+        && isValidPingTarget(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(targetId)
+        && isValidPingTarget(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['label', 'url', 'enabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastStatus', 'lastLatencyMs', 'lastOk', 'lastCheckedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(targetId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /pingLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidPingLog(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /groupGuards/{groupId} {
+      allow get: if isValidId(groupId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroupGuard(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroupGuard(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['groupJid', 'subject', 'lockdownActive', 'suspendedCount', 'apologyCount', 'updatedAt']);
+      allow delete: if isValidId(groupId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+
+      match /suspendedAdmins/{adminId} {
+        allow get: if isValidId(groupId) && isValidId(adminId) && isAdmin()
+          && exists(/databases/$(database)/documents/groupGuards/$(groupId))
+          && get(/databases/$(database)/documents/groupGuards/$(groupId)).data.ownerUid == request.auth.uid;
+        allow list: if isAdmin()
+          && exists(/databases/$(database)/documents/groupGuards/$(groupId))
+          && get(/databases/$(database)/documents/groupGuards/$(groupId)).data.ownerUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(adminId)
+          && isValidSuspendedAdmin(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && exists(/databases/$(database)/documents/groupGuards/$(groupId))
+          && get(/databases/$(database)/documents/groupGuards/$(groupId)).data.ownerUid == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(adminId)
+          && isValidSuspendedAdmin(incoming())
+          && isAdmin()
+          && exists(/databases/$(database)/documents/groupGuards/$(groupId))
+          && get(/databases/$(database)/documents/groupGuards/$(groupId)).data.ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (!existing().restored && incoming().diff(existing()).affectedKeys().hasOnly(['apologized', 'apologyText', 'restored', 'updatedAt'])) ||
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'apologized', 'apologyText', 'restored', 'updatedAt']))
+          );
+        allow delete: if isValidId(groupId) && isValidId(adminId) && isAdmin()
+          && exists(/databases/$(database)/documents/groupGuards/$(groupId))
+          && get(/databases/$(database)/documents/groupGuards/$(groupId)).data.ownerUid == request.auth.uid;
+      }
+    }
+
+    match /bannedUsers/{banId} {
+      allow get: if isValidId(banId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(banId)
+        && isValidBannedUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(banId)
+        && isValidBannedUser(incoming())
+        && isAdmin()
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'banReason', 'warnings', 'banned', 'apologyPending', 'updatedAt']);
+      allow delete: if isValidId(banId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /aiStudioLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAiStudioLog(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+    }
+  }
+}

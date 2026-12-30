@@ -40,9 +40,128 @@
   let authToken = '';
   let isAuthenticated = false;
   let authNeedsSetup = false;
+  let firebaseUser = null;
+  let firebaseSynced = false;
   let selectedEndpointId = 'text';
   let endpointsCatalog = [];
   let activeView = 'overview';
+
+  function fb() {
+    return window.TanzaFirebase || null;
+  }
+
+  function updateFirebaseUi() {
+    const syncEl = $('firebase-sync-state');
+    const googleBtn = $('btn-google-signin');
+    if (!syncEl || !googleBtn) return;
+
+    if (firebaseUser) {
+      const label = firebaseUser.email || 'Google Admin';
+      syncEl.textContent = firebaseSynced ? `Firebase synced · ${label}` : `Firebase · ${label}`;
+      googleBtn.classList.add('hidden');
+    } else {
+      syncEl.textContent = 'Firebase ready';
+      googleBtn.classList.remove('hidden');
+    }
+
+    const dbModeEl = $('overview-db-mode');
+    if (dbModeEl && firebaseSynced) {
+      dbModeEl.textContent = 'Firebase Firestore synced';
+    }
+  }
+
+  async function safeSyncSnapshot(silent = true) {
+    const client = fb();
+    if (!client || !client.isAdminUser()) return false;
+    if (!isAuthenticated && !authToken) return false;
+    try {
+      const { data } = await apiFetch('/api/firebase/snapshot');
+      if (!data.ok) return false;
+      await client.syncAllNow(data);
+      firebaseSynced = true;
+      updateFirebaseUi();
+      if ($('settings-sync-meta')) {
+        $('settings-sync-meta').textContent = `Synced to Firebase (${formatTime(new Date().toISOString())})`;
+      }
+      if (!silent) {
+        showToast('Vipengele vyote na admin code vimehifadhiwa kwenye Firebase.', 'success');
+      }
+      return true;
+    } catch (err) {
+      if (!silent) {
+        showToast(err?.message || 'Imeshindwa kusync na Firebase.', 'error');
+      }
+      return false;
+    }
+  }
+
+  async function hydrateFromFirebaseAndLogin() {
+    const client = fb();
+    if (!client || !client.isAdminUser()) return false;
+    try {
+      const idToken = await client.getIdToken();
+      if (!idToken) return false;
+      const remoteData = await client.loadAllFromFirestore();
+      const res = await fetch('/api/firebase/hydrate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Tanza-MD',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          passcodeHash: remoteData.passcodeHash || '',
+          settings: remoteData.settings || null,
+          pingTargets: remoteData.pingTargets || [],
+          bannedUsers: remoteData.bannedUsers || [],
+        }),
+      });
+      const data = await res.json();
+      if (data.ok && data.token) {
+        authToken = data.token;
+        isAuthenticated = true;
+        firebaseSynced = true;
+        await refreshAuthStatus();
+        await loadOverview();
+        await loadOwnerSettings();
+        if (activeView === 'pinger') await loadPinger();
+        if (activeView === 'protection') await loadProtection();
+        if (activeView === 'ai') await loadTanzaAi();
+        if (activeView === 'connect') await loadWhatsAppStatus();
+        updateFirebaseUi();
+        return true;
+      }
+    } catch (err) {
+      console.warn('Firebase hydrate failed:', err);
+    }
+    return false;
+  }
+
+  async function handleGoogleSignIn() {
+    const client = fb();
+    if (!client) {
+      showToast('Firebase bado inapakia. Subiri sekunde chache.', 'info');
+      return;
+    }
+    try {
+      const user = await client.signInWithGoogle();
+      firebaseUser = user;
+      updateFirebaseUi();
+      if (!client.isAdminUser()) {
+        showToast('Akaunti hii sio admin wa Tanza-MD. Tumia akaunti ya mmiliki.', 'error');
+        return;
+      }
+      const hydrated = await hydrateFromFirebaseAndLogin();
+      if (hydrated) {
+        await safeSyncSnapshot(true);
+        closeAuthPanel();
+        showToast('Umeingia na Firebase Google Admin na data zote zimesync.', 'success');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Imeshindwa kuingia na Google.', 'error');
+    }
+  }
 
   function $(id) {
     return document.getElementById(id);
@@ -205,7 +324,11 @@
 
     $('ov-deploy-url').textContent = bot.deployedUrl || 'Not configured yet';
     $('ov-prefix').textContent = bot.prefix || '.';
-    $('overview-db-mode').textContent = bot.dbMode === 'mongodb' ? 'MongoDB connected' : 'In-memory store';
+    $('overview-db-mode').textContent = firebaseSynced
+      ? 'Firebase Firestore synced'
+      : bot.dbMode === 'mongodb'
+      ? 'MongoDB connected'
+      : 'In-memory store';
   }
 
   async function loadWhatsAppStatus() {
@@ -256,6 +379,11 @@
     } else {
       errEl.classList.add('hidden');
     }
+
+    const client = fb();
+    if (client && client.isAdminUser() && activeView === 'connect') {
+      client.saveDeviceStatus(data).catch(() => {});
+    }
   }
 
   async function loadPinger() {
@@ -297,6 +425,9 @@
           });
           if (res.data.ok) {
             showToast('Ping target imeondolewa.', 'success');
+            if (fb()?.isAdminUser()) {
+              fb().deletePingTarget(t.id).catch(() => {});
+            }
             loadPinger();
           } else {
             showToast(res.data.error || 'Imeshindwa kuondoa.', 'error');
@@ -365,6 +496,7 @@
           });
           if (res.data.ok) {
             showToast(`Msamaha umeidhinishwa kwa ${row.phone}.`, 'success');
+            safeSyncSnapshot(true);
             loadProtection();
             loadOverview();
           } else {
@@ -405,6 +537,9 @@
           });
           if (res.data.ok) {
             showToast(`Akaunti ya ${u.phone} imefunguliwa.`, 'success');
+            if (fb()?.isAdminUser()) {
+              fb().deleteBannedUser(u.phone).catch(() => {});
+            }
             loadProtection();
             loadOverview();
           } else {
@@ -510,6 +645,12 @@
     });
     if (data.ok) {
       showToast(successMsg || 'Mipangilio imehifadhiwa.', 'success');
+      if (fb()?.isAdminUser() && data.settings) {
+        fb().saveBotSettings(data.settings).then(() => {
+          firebaseSynced = true;
+          updateFirebaseUi();
+        }).catch(() => {});
+      }
       await loadOverview();
       if (activeView === 'ai') await loadTanzaAi();
       if (activeView === 'pinger') await loadPinger();
@@ -529,14 +670,39 @@
     $('btn-top-connect').addEventListener('click', () => switchView('connect'));
     $('mobile-menu-btn').addEventListener('click', () => $('sidebar').classList.toggle('open'));
 
+    $('btn-google-signin').addEventListener('click', handleGoogleSignIn);
+    $('btn-panel-google-signin').addEventListener('click', handleGoogleSignIn);
+    $('btn-firebase-sync').addEventListener('click', async () => {
+      if (!fb()?.isAdminUser()) {
+        await handleGoogleSignIn();
+        return;
+      }
+      if (!ensureOwnerAuth()) return;
+      const btn = $('btn-firebase-sync');
+      btn.disabled = true;
+      btn.textContent = 'Syncing...';
+      try {
+        await safeSyncSnapshot(false);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sync All to Firebase';
+      }
+    });
+
     $('btn-open-auth').addEventListener('click', () => openAuthPanel());
     $('btn-close-auth').addEventListener('click', closeAuthPanel);
 
     $('btn-logout').addEventListener('click', async () => {
       await apiFetch('/api/auth/logout', { method: 'POST' });
+      if (fb()) {
+        try { await fb().signOutGoogle(); } catch {}
+      }
       authToken = '';
       isAuthenticated = false;
+      firebaseUser = null;
+      firebaseSynced = false;
       await refreshAuthStatus();
+      updateFirebaseUi();
       showToast('Umetoka kwenye owner session.', 'info');
     });
 
@@ -557,6 +723,9 @@
       closeAuthPanel();
       await refreshAuthStatus();
       await loadOwnerSettings();
+      if (fb()?.isAdminUser()) {
+        await safeSyncSnapshot(true);
+      }
       showToast('Owner access imefunguliwa.', 'success');
     });
 
@@ -645,6 +814,9 @@
       if (data.ok) {
         $('ping-label').value = '';
         $('ping-url').value = '';
+        if (fb()?.isAdminUser() && data.target) {
+          fb().savePingTarget(data.target).catch(() => {});
+        }
         showToast('URL imeongezwa kwenye keep-alive pinger.', 'success');
         loadPinger();
       } else {
@@ -660,6 +832,11 @@
       try {
         const { data } = await apiFetch('/api/pinger/run', { method: 'POST' });
         if (data.ok) {
+          if (fb()?.isAdminUser() && Array.isArray(data.results)) {
+            for (const r of data.results.slice(0, 10)) {
+              fb().savePingLog(r).catch(() => {});
+            }
+          }
           showToast('Ping cycle imekamilika.', 'success');
           loadPinger();
           loadOverview();
@@ -704,6 +881,9 @@
       if (data.ok) {
         $('ban-phone').value = '';
         $('ban-reason').value = '';
+        if (fb()?.isAdminUser()) {
+          fb().saveBannedUser({ phone: data.phone, banReason: data.reason, banned: true }).catch(() => {});
+        }
         showToast(`Akaunti ya ${data.phone} imefungiwa.`, 'success');
         loadProtection();
         loadOverview();
@@ -743,6 +923,17 @@
         });
         $('ai-test-meta').textContent = `${data.status || ''} · ${data.latencyMs || 0} ms`;
         $('ai-tester-output').textContent = JSON.stringify(data.ok ? data.data : data, null, 2);
+        if (fb()?.isAdminUser()) {
+          const ep = endpointsCatalog.find((item) => item.id === selectedEndpointId);
+          fb().saveAiStudioLog({
+            endpointId: selectedEndpointId,
+            method: ep?.method || 'POST',
+            path: ep?.path || '/text',
+            status: data.status || 0,
+            latencyMs: data.latencyMs || 0,
+            ok: Boolean(data.ok),
+          }).catch(() => {});
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = 'Send Request';
@@ -779,6 +970,27 @@
     const hashView = window.location.hash.replace('#', '');
     if (hashView && VIEW_TITLES[hashView]) {
       switchView(hashView);
+    }
+
+    // Attach Firebase auth listener when module script is ready
+    const attachFirebaseListener = () => {
+      const client = fb();
+      if (!client) return false;
+      client.onAuthChange(async ({ user, isAdmin }) => {
+        firebaseUser = user || null;
+        updateFirebaseUi();
+        if (user && isAdmin) {
+          await hydrateFromFirebaseAndLogin();
+        }
+      });
+      return true;
+    };
+    if (!attachFirebaseListener()) {
+      let tries = 0;
+      const waitTimer = setInterval(() => {
+        tries += 1;
+        if (attachFirebaseListener() || tries >= 25) clearInterval(waitTimer);
+      }, 200);
     }
 
     // Fast 3s refresh while linking on Connect Device so QR & pairing transitions stay fresh

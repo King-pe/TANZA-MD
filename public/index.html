@@ -29,6 +29,8 @@
       </nav>
       <div class="sidebar-footer">
         <div class="meta-line" id="sidebar-auth-state">Read-only mode</div>
+        <div class="meta-line" id="firebase-sync-state">Firebase ready</div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-google-signin">Sign in with Google</button>
         <button type="button" class="btn btn-secondary btn-full" id="btn-open-auth">Owner Sign In</button>
         <button type="button" class="btn btn-ghost btn-full hidden" id="btn-logout">Sign Out</button>
       </div>
@@ -68,6 +70,7 @@
               <input type="password" id="auth-passcode" autocomplete="current-password" placeholder="Angalau herufi 6" required />
             </label>
             <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
+            <button type="button" class="btn btn-secondary" id="btn-panel-google-signin">Use Google (Firebase)</button>
           </form>
         </section>
 
@@ -512,7 +515,10 @@
           <div class="panel">
             <div class="panel-header">
               <h3>Owner &amp; Bot Configuration</h3>
-              <span class="meta-inline">Applied live to WhatsApp</span>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary" id="btn-firebase-sync">Sync All to Firebase</button>
+                <span class="meta-inline" id="settings-sync-meta">Applied live to WhatsApp</span>
+              </div>
             </div>
             <form id="settings-form" class="stack-form">
               <div class="form-grid">
@@ -577,6 +583,7 @@
     </div>
   </div>
 
+  <script type="module" src="/firebase-client.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,602 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator account allowed to manage Tanza-MD bot data in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified administrator email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"],
+          "description": "Role granted to this administrator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was last updated."
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "Stores salted scrypt hash of the owner passcode used to unlock Tanza-MD control actions. Never stores plaintext passwords or API keys.",
+      "type": "object",
+      "properties": {
+        "passcodeHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 300,
+          "pattern": "^[a-f0-9]+:[a-f0-9]+$",
+          "description": "Salted scrypt passcode hash in hex salt:key format."
+        },
+        "passcodeConfigured": {
+          "type": "boolean",
+          "description": "Whether an owner passcode hash has been set."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who configured the passcode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial passcode setup."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest passcode update."
+        }
+      },
+      "required": ["passcodeHash", "passcodeConfigured", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "BotGlobalSettings": {
+      "title": "BotGlobalSettings",
+      "description": "Global Tanza-MD configuration shared across Overview & Menu, Group Protection policies, Tanza-AI toggles, and Owner Settings.",
+      "type": "object",
+      "properties": {
+        "botName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Display name of the WhatsApp bot."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["private", "public"],
+          "description": "Bot command access mode."
+        },
+        "prefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3,
+          "description": "Command prefix character(s), default dot."
+        },
+        "ownerNumber": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]*$",
+          "description": "Normalized owner WhatsApp phone number (digits only)."
+        },
+        "deployedUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Primary deployed HTTP/HTTPS URL for keep-alive pings."
+        },
+        "pingIntervalMs": {
+          "type": "integer",
+          "description": "Interval between keep-alive pings in milliseconds (60000 to 3600000)."
+        },
+        "menuImage": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Relative public path to the bot menu image asset."
+        },
+        "react": {
+          "type": "boolean",
+          "description": "Auto-react to incoming messages."
+        },
+        "statusview": {
+          "type": "boolean",
+          "description": "Auto-view WhatsApp statuses."
+        },
+        "statuscomment": {
+          "type": "boolean",
+          "description": "Auto-reply to WhatsApp statuses."
+        },
+        "statusreply": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Default text sent for status auto-replies."
+        },
+        "autoAiPrivate": {
+          "type": "boolean",
+          "description": "Enable Tanza-AI automatic responses in private chats."
+        },
+        "autoAiGroup": {
+          "type": "boolean",
+          "description": "Enable Tanza-AI responses inside groups."
+        },
+        "antiKickEnabled": {
+          "type": "boolean",
+          "description": "Protect bot from being removed from groups."
+        },
+        "autoRejoinEnabled": {
+          "type": "boolean",
+          "description": "Automatically rejoin groups via saved invite code."
+        },
+        "antiRogueAdminEnabled": {
+          "type": "boolean",
+          "description": "Lock down rogue admins until they apologize and are approved."
+        },
+        "ruleModerationEnabled": {
+          "type": "boolean",
+          "description": "Automatically warn/ban users who violate group rules."
+        },
+        "blockLinks": {
+          "type": "boolean",
+          "description": "Block unauthorized links in groups."
+        },
+        "warningLimit": {
+          "type": "integer",
+          "description": "Number of warnings before auto-ban (1 to 10)."
+        },
+        "allowOwnerBypassProtection": {
+          "type": "boolean",
+          "description": "Temporarily allow owner to bypass group protection."
+        },
+        "bannedWords": {
+          "type": "array",
+          "description": "Bounded list of up to 100 prohibited words."
+        },
+        "pairedAiUsers": {
+          "type": "array",
+          "description": "Bounded list of up to 100 phone numbers paired to use Tanza-AI."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest settings update."
+        }
+      },
+      "required": ["mode", "prefix", "ownerUid", "updatedAt"]
+    },
+    "DeviceStatus": {
+      "title": "DeviceStatus",
+      "description": "WhatsApp device connection metadata displayed in Connect Device and Overview views.",
+      "type": "object",
+      "properties": {
+        "connected": {
+          "type": "boolean",
+          "description": "Whether the WhatsApp socket is currently open."
+        },
+        "connectionStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Current socket connection state label."
+        },
+        "browserLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Browser identity shown in WhatsApp Linked Devices."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]*$",
+          "description": "Linked WhatsApp account phone number."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Linked WhatsApp account display name."
+        },
+        "lastError": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Most recent non-sensitive connection message."
+        },
+        "sessionPersisted": {
+          "type": "boolean",
+          "description": "Whether session credentials are backed up durably."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status sync."
+        }
+      },
+      "required": ["connected", "connectionStatus", "ownerUid", "updatedAt"]
+    },
+    "PingTarget": {
+      "title": "PingTarget",
+      "description": "Saved external deployment URL monitored by the Live Keep-Alive pinger.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable name for the deployment target."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 8,
+          "maxLength": 300,
+          "description": "Public HTTP/HTTPS URL to ping."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether periodic pings are enabled for this target."
+        },
+        "lastStatus": {
+          "type": "integer",
+          "description": "Latest HTTP response code."
+        },
+        "lastLatencyMs": {
+          "type": "integer",
+          "description": "Latest latency measurement in milliseconds."
+        },
+        "lastOk": {
+          "type": "boolean",
+          "description": "Whether the latest ping succeeded."
+        },
+        "lastCheckedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of latest ping check."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when target was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when target was updated."
+        }
+      },
+      "required": ["label", "url", "enabled", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PingLog": {
+      "title": "PingLog",
+      "description": "Historical log entry recorded by the Live Keep-Alive pinger.",
+      "type": "object",
+      "properties": {
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the pinged target."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Label of the pinged target."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "URL that was pinged."
+        },
+        "statusCode": {
+          "type": "integer",
+          "description": "HTTP status code returned."
+        },
+        "latencyMs": {
+          "type": "integer",
+          "description": "Response time in milliseconds."
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the ping returned success."
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Error summary when ping failed."
+        },
+        "checkedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of the ping."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of log creation."
+        }
+      },
+      "required": ["label", "url", "statusCode", "latencyMs", "ok", "checkedAt", "ownerUid", "createdAt"]
+    },
+    "GroupGuard": {
+      "title": "GroupGuard",
+      "description": "Protected WhatsApp group metadata and lockdown status.",
+      "type": "object",
+      "properties": {
+        "groupJid": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "WhatsApp group JID."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display subject/name of the group."
+        },
+        "lockdownActive": {
+          "type": "boolean",
+          "description": "Whether anti-rogue admin lockdown is currently active."
+        },
+        "suspendedCount": {
+          "type": "integer",
+          "description": "Number of currently suspended admins."
+        },
+        "apologyCount": {
+          "type": "integer",
+          "description": "Number of pending apologies."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["groupJid", "subject", "lockdownActive", "ownerUid", "updatedAt"]
+    },
+    "SuspendedAdmin": {
+      "title": "SuspendedAdmin",
+      "description": "Subcollection entry for an admin removed during anti-kick lockdown awaiting apology approval.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[0-9]+$",
+          "description": "Normalized WhatsApp phone number of suspended admin."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["offender", "lockdown"],
+          "description": "Reason the admin was suspended."
+        },
+        "apologized": {
+          "type": "boolean",
+          "description": "Whether an apology message has been received."
+        },
+        "apologyText": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Excerpt of the apology message."
+        },
+        "restored": {
+          "type": "boolean",
+          "description": "Whether the admin has been approved and restored."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was suspended."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status change."
+        }
+      },
+      "required": ["phone", "role", "apologized", "restored", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "BannedUser": {
+      "title": "BannedUser",
+      "description": "PII-isolated record of a banned WhatsApp user account managed strictly by admins.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[0-9]+$",
+          "description": "Normalized WhatsApp phone number of banned user."
+        },
+        "banReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reason why the account was banned."
+        },
+        "warnings": {
+          "type": "integer",
+          "description": "Accumulated violation warnings."
+        },
+        "banned": {
+          "type": "boolean",
+          "description": "Whether the ban is active."
+        },
+        "apologyPending": {
+          "type": "boolean",
+          "description": "Whether the user submitted an apology pending review."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when ban record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest ban update."
+        }
+      },
+      "required": ["phone", "banReason", "banned", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "AiStudioLog": {
+      "title": "AiStudioLog",
+      "description": "Audit log of Tanza-AI Studio endpoint test runs (never stores API keys).",
+      "type": "object",
+      "properties": {
+        "endpointId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the tested Tanza-AI endpoint."
+        },
+        "method": {
+          "type": "string",
+          "enum": ["GET", "POST"],
+          "description": "HTTP method used."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Relative API endpoint path."
+        },
+        "status": {
+          "type": "integer",
+          "description": "HTTP status code returned."
+        },
+        "latencyMs": {
+          "type": "integer",
+          "description": "Request latency in milliseconds."
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the test request succeeded."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the test run."
+        }
+      },
+      "required": ["endpointId", "method", "path", "status", "latencyMs", "ok", "ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified administrators allowed to read and modify Tanza-MD bot state."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "Stores salted scrypt hash of owner passcode (doc id: security)."
+    },
+    "/botSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/BotGlobalSettings" },
+      "description": "Stores Overview & Menu, Group Protection policies, Tanza-AI flags, and Owner Settings (doc id: global)."
+    },
+    "/deviceStatus/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceStatus" },
+      "description": "Stores Connect Device status snapshot (doc id: whatsapp)."
+    },
+    "/pingTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/PingTarget" },
+      "description": "Stores Live Keep-Alive deployment URLs."
+    },
+    "/pingLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PingLog" },
+      "description": "Stores recent Live Keep-Alive ping results."
+    },
+    "/groupGuards/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupGuard" },
+      "description": "Stores Group Protection status per group."
+    },
+    "/groupGuards/{groupId}/suspendedAdmins/{adminId}": {
+      "schema": { "$ref": "#/entities/SuspendedAdmin" },
+      "description": "Subcollection storing suspended admins and apology state per protected group."
+    },
+    "/bannedUsers/{banId}": {
+      "schema": { "$ref": "#/entities/BannedUser" },
+      "description": "PII-isolated collection of banned WhatsApp user accounts."
+    },
+    "/aiStudioLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiStudioLog" },
+      "description": "Audit log of Tanza-AI Studio endpoint test runs."
+    }
+  }
+}

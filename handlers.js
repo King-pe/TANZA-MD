@@ -118,7 +118,12 @@ async function handleCommand(sock, m, body, prefix = '.') {
   const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
 
   const reply = async (text) => {
-    await sock.sendMessage(from, { text }, { quoted: m });
+    try {
+      await sock.sendMessage(from, { text }, { quoted: m });
+    } catch (err) {
+      console.warn('Quoted reply failed, retrying without quote:', err.message);
+      await sock.sendMessage(from, { text });
+    }
   };
 
   // Commands allowed for paired AI users even when bot is in Private Mode
@@ -182,7 +187,13 @@ async function handleCommand(sock, m, body, prefix = '.') {
           );
           break;
         } catch (err) {
-          console.warn('Menu image send failed, falling back to text:', err.message);
+          console.warn('Menu image send with quote failed, trying without quote:', err.message);
+          try {
+            await sock.sendMessage(from, { image: imageBuffer, caption: menuText });
+            break;
+          } catch (err2) {
+            console.warn('Menu image send failed, falling back to text:', err2.message);
+          }
         }
       }
       await reply(menuText);

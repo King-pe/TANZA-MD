@@ -26,5 +26,9 @@
     "node": ">=18"
   },
   "author": "Tanza-MD",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "eslint": "^10.17.0"
+  }
 }

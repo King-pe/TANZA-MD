@@ -28,6 +28,7 @@ const {
   getTanzaApiKeyStatus,
   isPairedAiUser,
   getAiHistory,
+  getPingHistory,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
@@ -61,6 +62,7 @@ const {
   getAuthState,
   claimInitialPasscode,
   setClaimedPasscodeHash,
+  getClaimedPasscodeHash,
   verifyOwnerPasscode,
   createSessionToken,
   setAuthCookie,
@@ -152,13 +154,16 @@ function trackSentId(sentMsg) {
 
 function unwrapMessage(message) {
   let msg = message;
-  for (let i = 0; i < 4 && msg; i++) {
-    if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
+  for (let i = 0; i < 6 && msg; i++) {
+    if (msg.deviceSentMessage?.message) msg = msg.deviceSentMessage.message;
+    else if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
     else if (msg.viewOnceMessage?.message) msg = msg.viewOnceMessage.message;
     else if (msg.viewOnceMessageV2?.message) msg = msg.viewOnceMessageV2.message;
     else if (msg.viewOnceMessageV2Extension?.message) msg = msg.viewOnceMessageV2Extension.message;
     else if (msg.documentWithCaptionMessage?.message) msg = msg.documentWithCaptionMessage.message;
-    else break;
+    else if (msg.editedMessage?.message?.protocolMessage?.editedMessage) {
+      msg = msg.editedMessage.message.protocolMessage.editedMessage;
+    } else break;
   }
   return msg || {};
 }
@@ -173,6 +178,7 @@ function getMessageText(m) {
     msg.documentMessage?.caption ||
     msg.buttonsResponseMessage?.selectedButtonId ||
     msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    msg.templateButtonReplyMessage?.selectedId ||
     ''
   ).trim();
 }
@@ -396,12 +402,26 @@ async function startWhatsApp() {
           const body = getMessageText(m);
           if (!body) continue;
 
-          const prefix = globalSettings.prefix || config.prefix || '.';
+          const configuredPrefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
           const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, client, globalSettings);
+          const lowerBody = body.toLowerCase();
 
-          // Command handling — works for owner even from the linked phone (fromMe: true)
-          if (body.startsWith(prefix)) {
-            await handleCommand(client, m, body, prefix);
+          // Command handling — supports configured prefix, plus fallback .menu/.help so menu never breaks
+          let matchedPrefix = '';
+          let commandBody = body;
+          if (body.startsWith(configuredPrefix)) {
+            matchedPrefix = configuredPrefix;
+          } else if (lowerBody === '.menu' || lowerBody === '.help') {
+            matchedPrefix = '.';
+          } else if (!isGroup && (lowerBody === 'menu' || lowerBody === 'help')) {
+            matchedPrefix = '.';
+            commandBody = `.${lowerBody}`;
+          }
+
+          if (matchedPrefix) {
+            const cmdName = commandBody.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() || '';
+            console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} isGroup=${isGroup} type=${chatUpdate.type || 'unknown'}`);
+            await handleCommand(client, m, commandBody, matchedPrefix);
             continue;
           }
 
@@ -543,6 +563,51 @@ app.use((req, res, next) => {
 // Serve static UI and uploaded assets
 app.use(express.static(PUBLIC_DIR));
 
+// Firebase Web client configuration (public non-secret config)
+const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
+function readFirebaseClientConfig() {
+  try {
+    if (fs.existsSync(FIREBASE_CONFIG_PATH)) {
+      return JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8'));
+    }
+  } catch (err) {
+    console.warn('Could not read firebase-applet-config.json:', err.message);
+  }
+  return null;
+}
+
+const BOOTSTRAPPED_ADMIN_EMAIL = 'peterjoram21@gmail.com';
+async function verifyFirebaseAdminIdToken(idToken) {
+  const cfg = readFirebaseClientConfig();
+  if (!cfg?.apiKey || !idToken) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const user = data?.users?.[0];
+    if (!user || !user.emailVerified) return null;
+    if (String(user.email || '').toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL) return null;
+    return { uid: user.localId, email: user.email };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/firebase-applet-config.json', (req, res) => {
+  const cfg = readFirebaseClientConfig();
+  if (!cfg) {
+    return res.status(404).json({ ok: false, error: 'Firebase configuration not found.' });
+  }
+  res.json(cfg);
+});
+
 // Public health endpoint (for Vercel/Render/Uptime keep-alive pings)
 app.get('/api/health', (req, res) => {
   res.json({
@@ -605,6 +670,165 @@ app.post('/api/auth/logout', (req, res) => {
   revokeSession(req);
   clearAuthCookie(res);
   return res.json({ ok: true });
+});
+
+// Authenticated snapshot for syncing all dashboard sections to Firestore (no raw API keys or Signal keys)
+app.get('/api/firebase/snapshot', requireOwnerAuth, async (req, res) => {
+  const settings = await getSetting('global');
+  const pinger = getPingerStatus();
+  res.json({
+    ok: true,
+    passcodeHash: getClaimedPasscodeHash() || '',
+    settings: {
+      botName: config.botName,
+      mode: settings.mode,
+      prefix: settings.prefix,
+      ownerNumber: settings.ownerNumber || '',
+      deployedUrl: settings.deployedUrl || '',
+      pingIntervalMs: settings.pingIntervalMs,
+      menuImage: config.menuImagePublicPath,
+      react: Boolean(settings.react),
+      statusview: Boolean(settings.statusview),
+      statuscomment: Boolean(settings.statuscomment),
+      statusreply: settings.statusreply || '',
+      autoAiPrivate: Boolean(settings.autoAiPrivate),
+      autoAiGroup: Boolean(settings.autoAiGroup),
+      antiKickEnabled: Boolean(settings.antiKickEnabled),
+      autoRejoinEnabled: Boolean(settings.autoRejoinEnabled),
+      antiRogueAdminEnabled: Boolean(settings.antiRogueAdminEnabled),
+      ruleModerationEnabled: Boolean(settings.ruleModerationEnabled),
+      blockLinks: Boolean(settings.blockLinks),
+      warningLimit: Number(settings.warningLimit) || 2,
+      allowOwnerBypassProtection: Boolean(settings.allowOwnerBypassProtection),
+      bannedWords: Array.isArray(settings.bannedWords) ? settings.bannedWords : [],
+      pairedAiUsers: Array.isArray(settings.pairedAiUsers) ? settings.pairedAiUsers : [],
+    },
+    deviceStatus: {
+      connected: isConnected,
+      connectionStatus,
+      browserLabel: BROWSER_LABEL,
+      user: client?.user
+        ? { name: client.user.name || config.botName, phone: getBareNumber(client.user.id) }
+        : null,
+      lastError,
+      sessionPersisted: isMongoReady(),
+    },
+    pingTargets: pinger.targets || [],
+    pingLogs: (getPingHistory() || []).slice(0, 15),
+    groupGuards: listGroupGuards(),
+    bannedUsers: listBannedUsers(),
+    aiStudioLogs: (getAiHistory() || []).slice(0, 15),
+  });
+});
+
+// Hydrate live bot state from Firestore data after verifying Firebase Google Admin ID token
+app.post('/api/firebase/hydrate', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const verifiedAdmin = await verifyFirebaseAdminIdToken(idToken);
+  if (!verifiedAdmin && !verifySession(req)) {
+    return res.status(401).json({ ok: false, error: 'Verified Firebase admin token required.' });
+  }
+
+  const data = req.body || {};
+  if (typeof data.passcodeHash === 'string' && /^[a-f0-9]+:[a-f0-9]+$/.test(data.passcodeHash)) {
+    setClaimedPasscodeHash(data.passcodeHash);
+    saveSessionBackup('owner-passcode-hash', data.passcodeHash).catch(() => {});
+  }
+
+  if (data.settings && typeof data.settings === 'object') {
+    const s = data.settings;
+    const updates = {};
+    if (s.mode === 'public' || s.mode === 'private') updates.mode = s.mode;
+    if (typeof s.prefix === 'string' && s.prefix.trim()) updates.prefix = sanitizeText(s.prefix, 3);
+    if (typeof s.ownerNumber === 'string') updates.ownerNumber = config.normalizePhone(s.ownerNumber);
+    if (typeof s.deployedUrl === 'string') {
+      const rawUrl = s.deployedUrl.trim();
+      if (!rawUrl) {
+        updates.deployedUrl = '';
+      } else {
+        const urlCheck = validateExternalUrl(rawUrl);
+        if (urlCheck.valid) updates.deployedUrl = urlCheck.url;
+      }
+    }
+    if (typeof s.pingIntervalMs === 'number' && Number.isFinite(s.pingIntervalMs)) {
+      updates.pingIntervalMs = await reschedulePinger(s.pingIntervalMs);
+    }
+    for (const flag of [
+      'react',
+      'statusview',
+      'statuscomment',
+      'autoAiPrivate',
+      'autoAiGroup',
+      'antiKickEnabled',
+      'autoRejoinEnabled',
+      'antiRogueAdminEnabled',
+      'ruleModerationEnabled',
+      'blockLinks',
+      'allowOwnerBypassProtection',
+    ]) {
+      if (typeof s[flag] === 'boolean') updates[flag] = s[flag];
+    }
+    if (typeof s.statusreply === 'string') updates.statusreply = sanitizeText(s.statusreply, 200);
+    if (typeof s.warningLimit === 'number' && Number.isFinite(s.warningLimit)) {
+      updates.warningLimit = Math.max(1, Math.min(10, Math.round(s.warningLimit)));
+    }
+    if (Array.isArray(s.bannedWords)) {
+      updates.bannedWords = s.bannedWords
+        .map((w) => sanitizeText(String(w || ''), 40).toLowerCase())
+        .filter(Boolean)
+        .slice(0, 100);
+    }
+    if (Array.isArray(s.pairedAiUsers)) {
+      updates.pairedAiUsers = s.pairedAiUsers
+        .map((p) => config.normalizePhone(p))
+        .filter((p) => p.length >= 6)
+        .slice(0, 100);
+    }
+    if (Object.keys(updates).length > 0) {
+      await updateSetting('global', updates);
+    }
+  }
+
+  if (Array.isArray(data.pingTargets)) {
+    for (const t of data.pingTargets.slice(0, 30)) {
+      const check = validateExternalUrl(t?.url || '');
+      if (!check.valid) continue;
+      addPingTarget({
+        id: sanitizeText(String(t.id || `t-${Date.now()}`), 64),
+        label: sanitizeText(String(t.label || 'Deployed Bot URL'), 60),
+        url: check.url,
+        enabled: t.enabled !== false,
+        lastStatus: typeof t.lastStatus === 'number' ? t.lastStatus : null,
+        lastLatencyMs: typeof t.lastLatencyMs === 'number' ? t.lastLatencyMs : null,
+        lastOk: typeof t.lastOk === 'boolean' ? t.lastOk : null,
+        lastCheckedAt: typeof t.lastCheckedAt === 'string' ? t.lastCheckedAt : null,
+      });
+    }
+  }
+
+  if (Array.isArray(data.bannedUsers)) {
+    for (const u of data.bannedUsers.slice(0, 50)) {
+      const phone = config.normalizePhone(u?.phone || '');
+      if (phone.length < 6) continue;
+      await updateUser(toJid(phone), {
+        banned: u.banned !== false,
+        banReason: sanitizeText(String(u.banReason || 'Kuvunja sheria za group'), 200),
+        warnings: Number.isFinite(Number(u.warnings)) ? Math.max(0, Math.round(Number(u.warnings))) : 0,
+        apologyPending: Boolean(u.apologyPending),
+      });
+    }
+  }
+
+  // Mint owner session token so verified Google admin never hits "Owner authentication required"
+  const session = createSessionToken();
+  setAuthCookie(res, session.token);
+  return res.json({
+    ok: true,
+    hydrated: true,
+    token: session.token,
+    expiresAt: session.expiresAt,
+  });
 });
 
 // Public-safe overview endpoint
