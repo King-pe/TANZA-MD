@@ -9,7 +9,7 @@ function normalizePhone(input) {
   return digits;
 }
 
-const MENU_IMAGE_FILE = path.join(process.cwd(), 'public', 'assets', 'kazamoyo', 'image_3181a184.png');
+const MENU_IMAGE_FILE = path.join(__dirname, 'public', 'assets', 'kazamoyo', 'image_3181a184.png');
 
 const config = {
   botName: 'Tanza-MD',

@@ -5,14 +5,13 @@ const os = require('os');
 const path = require('path');
 const qrcode = require('qrcode');
 const pino = require('pino');
-const {
-  default: makeWASocket,
-  Browsers,
-  DisconnectReason,
-  makeCacheableSignalKeyStore,
-  useMultiFileAuthState,
-  fetchLatestBaileysVersion,
-} = require('@whiskeysockets/baileys');
+
+let baileysCache = null;
+function loadBaileys() {
+  if (baileysCache) return baileysCache;
+  baileysCache = require('@whiskeysockets/baileys');
+  return baileysCache;
+}
 
 const config = require('./config');
 const { handleCommand } = require('./handlers');
@@ -112,8 +111,14 @@ function resolveSessionPath() {
   return tmpPath;
 }
 
+const IS_VERCEL_SERVERLESS = Boolean(
+  process.env.VERCEL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT ||
+    process.cwd().startsWith('/var/task')
+);
 const SESSION_PATH = resolveSessionPath();
-const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
+const PUBLIC_DIR = path.resolve(__dirname, 'public');
 
 // Global WhatsApp socket state
 let client = null;
@@ -184,7 +189,7 @@ function getMessageText(m) {
 }
 
 const SESSION_BACKUP_ID = 'tanza-md-creds';
-const BROWSER_PROFILE = Browsers.ubuntu('Chrome');
+const BROWSER_PROFILE = ['Ubuntu', 'Chrome', '20.0.04'];
 const BROWSER_LABEL = 'Google Chrome (Ubuntu)';
 const waLogger = pino({ level: 'silent' });
 let wsHandshakeReady = false;
@@ -288,6 +293,17 @@ async function startWhatsApp() {
     lastError = '';
 
     try {
+      const baileys = loadBaileys();
+      const makeWASocket = baileys.default || baileys.makeWASocket || baileys;
+      const {
+        Browsers,
+        DisconnectReason,
+        makeCacheableSignalKeyStore,
+        useMultiFileAuthState,
+        fetchLatestBaileysVersion,
+      } = baileys;
+      const browserProfile = Browsers?.ubuntu ? Browsers.ubuntu('Chrome') : BROWSER_PROFILE;
+
       fs.mkdirSync(SESSION_PATH, { recursive: true });
       await restoreSessionFromMongoIfNeeded();
 
@@ -320,7 +336,7 @@ async function startWhatsApp() {
         keys: makeCacheableSignalKeyStore(state.keys, waLogger),
       },
       printQRInTerminal: false,
-      browser: BROWSER_PROFILE,
+      browser: browserProfile,
       markOnlineOnConnect: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
@@ -380,7 +396,7 @@ async function startWhatsApp() {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
 
         // Status 515 (restartRequired) happens right after successful QR scan or pairing code entry!
-        if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
+        if (statusCode === (DisconnectReason?.restartRequired ?? 515) || statusCode === 515) {
           connectionStatus = 'completing_link';
           lastError = '';
           console.log('🔄 Completing WhatsApp browser link (restart required 515)...');
@@ -392,7 +408,7 @@ async function startWhatsApp() {
         currentQrDataUrl = null;
 
         const loggedOut =
-          statusCode === DisconnectReason.loggedOut ||
+          statusCode === (DisconnectReason?.loggedOut ?? 401) ||
           statusCode === 401 ||
           statusCode === 403 ||
           statusCode === 405;
@@ -609,7 +625,7 @@ app.use((req, res, next) => {
 app.use(express.static(PUBLIC_DIR));
 
 // Firebase Web client configuration (public non-secret config)
-const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const FIREBASE_CONFIG_PATH = path.resolve(__dirname, 'firebase-applet-config.json');
 function readFirebaseClientConfig() {
   try {
     if (fs.existsSync(FIREBASE_CONFIG_PATH)) {
@@ -1315,6 +1331,13 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
+// Global error handler so unexpected errors return JSON instead of crashing serverless functions
+app.use((err, req, res, _next) => {
+  console.error('Unhandled Express error:', err?.message || err);
+  if (res.headersSent) return;
+  res.status(500).json({ ok: false, error: 'Hitilafu ya ndani ya server imetokea.' });
+});
+
 const PORT = Number(process.env.PORT) || 3000;
 
 let bootstrapped = false;
@@ -1322,8 +1345,10 @@ async function bootstrapServices() {
   if (bootstrapped) return;
   bootstrapped = true;
   await connectDB();
-  await startPinger();
-  startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
+  if (!IS_VERCEL_SERVERLESS) {
+    await startPinger();
+    startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
+  }
 }
 
 if (require.main === module) {
@@ -1338,7 +1363,7 @@ if (require.main === module) {
       process.exit(1);
     });
 } else {
-  // Serverless import (e.g., Vercel)
+  // Serverless import (e.g., Vercel) — never crash module load
   bootstrapServices().catch((err) => console.error('Serverless bootstrap error:', err.message));
 }
 
