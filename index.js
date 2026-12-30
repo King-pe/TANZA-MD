@@ -60,8 +60,11 @@ const {
 const {
   getAuthState,
   claimInitialPasscode,
+  setClaimedPasscodeHash,
   verifyOwnerPasscode,
   createSessionToken,
+  setAuthCookie,
+  clearAuthCookie,
   verifySession,
   revokeSession,
   requireOwnerAuth,
@@ -135,14 +138,43 @@ function appendPmHistory(jid, role, content) {
   return history;
 }
 
+const botSentIds = new Set();
+
+function trackSentId(sentMsg) {
+  const id = sentMsg?.key?.id;
+  if (!id) return;
+  botSentIds.add(id);
+  if (botSentIds.size > 300) {
+    const first = botSentIds.values().next().value;
+    botSentIds.delete(first);
+  }
+}
+
+function unwrapMessage(message) {
+  let msg = message;
+  for (let i = 0; i < 4 && msg; i++) {
+    if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
+    else if (msg.viewOnceMessage?.message) msg = msg.viewOnceMessage.message;
+    else if (msg.viewOnceMessageV2?.message) msg = msg.viewOnceMessageV2.message;
+    else if (msg.viewOnceMessageV2Extension?.message) msg = msg.viewOnceMessageV2Extension.message;
+    else if (msg.documentWithCaptionMessage?.message) msg = msg.documentWithCaptionMessage.message;
+    else break;
+  }
+  return msg || {};
+}
+
 function getMessageText(m) {
+  const msg = unwrapMessage(m?.message);
   return (
-    m.message?.conversation ||
-    m.message?.extendedTextMessage?.text ||
-    m.message?.imageMessage?.caption ||
-    m.message?.videoMessage?.caption ||
+    msg.conversation ||
+    msg.extendedTextMessage?.text ||
+    msg.imageMessage?.caption ||
+    msg.videoMessage?.caption ||
+    msg.documentMessage?.caption ||
+    msg.buttonsResponseMessage?.selectedButtonId ||
+    msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
     ''
-  );
+  ).trim();
 }
 
 const SESSION_BACKUP_ID = 'tanza-md-creds';
@@ -252,6 +284,14 @@ async function startWhatsApp() {
       getMessage: async () => undefined,
     });
 
+    // Track message IDs sent by the bot so owner fromMe commands never loop on bot replies
+    const originalSendMessage = client.sendMessage.bind(client);
+    client.sendMessage = async (...sendArgs) => {
+      const sent = await originalSendMessage(...sendArgs);
+      trackSentId(sent);
+      return sent;
+    };
+
     client.ev.on('connection.update', async (update) => {
       const { connection, qr, lastDisconnect } = update;
       if (connection) {
@@ -322,72 +362,82 @@ async function startWhatsApp() {
 
     client.ev.on('messages.upsert', async (chatUpdate) => {
       try {
-        const m = chatUpdate.messages?.[0];
-        if (!m?.message || m.key.fromMe) return;
+        const messages = chatUpdate.messages || [];
+        for (const m of messages) {
+          if (!m?.message) continue;
+          // Ignore messages sent automatically by the bot itself (prevents reply loops)
+          if (m.key?.id && botSentIds.has(m.key.id)) continue;
 
-        const remoteJid = m.key.remoteJid;
-        if (!remoteJid) return;
+          const remoteJid = m.key.remoteJid;
+          if (!remoteJid) continue;
 
-        const globalSettings = await getSetting('global');
+          const globalSettings = await getSetting('global');
 
-        // Status auto-view / auto-reply
-        if (remoteJid === 'status@broadcast') {
-          if (globalSettings.statusview) {
-            await client.readMessages([m.key]);
+          // Status auto-view / auto-reply (skip own statuses)
+          if (remoteJid === 'status@broadcast') {
+            if (m.key.fromMe) continue;
+            if (globalSettings.statusview) {
+              await client.readMessages([m.key]);
+            }
+            if (globalSettings.statuscomment && m.key.participant) {
+              await client.sendMessage(
+                m.key.participant,
+                { text: globalSettings.statusreply || 'Tanza-MD: Status nzuri!' },
+                { quoted: m }
+              );
+            }
+            continue;
           }
-          if (globalSettings.statuscomment && m.key.participant) {
-            await client.sendMessage(
-              m.key.participant,
-              { text: globalSettings.statusreply || 'Tanza-MD: Status nzuri!' },
-              { quoted: m }
-            );
+
+          const isGroup = remoteJid.endsWith('@g.us');
+          const sender = m.key.fromMe
+            ? `${getBareNumber(client?.user?.id || '')}@s.whatsapp.net`
+            : (m.key.participant || remoteJid);
+          const body = getMessageText(m);
+          if (!body) continue;
+
+          const prefix = globalSettings.prefix || config.prefix || '.';
+          const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, client, globalSettings);
+
+          // Command handling — works for owner even from the linked phone (fromMe: true)
+          if (body.startsWith(prefix)) {
+            await handleCommand(client, m, body, prefix);
+            continue;
           }
-          return;
-        }
 
-        const isGroup = remoteJid.endsWith('@g.us');
-        const sender = m.key.participant || remoteJid;
-        const body = getMessageText(m);
-        const prefix = globalSettings.prefix || config.prefix || '.';
-        const senderIsOwner = isOwner(sender, client, globalSettings);
+          // Skip non-command self messages so owner chatting normally never triggers auto-AI or moderation
+          if (m.key.fromMe) continue;
 
-        // Auto-react when enabled
-        const chatSettings = isGroup ? await getSetting(remoteJid) : globalSettings;
-        if (chatSettings.react && body) {
-          client.sendMessage(remoteJid, { react: { text: '✅', key: m.key } }).catch(() => {});
-        }
-
-        // Check apology messages from suspended admins or banned users
-        if (body && !senderIsOwner) {
-          await handleApologyMessage(client, sender, body);
-        }
-
-        // Group rule moderation (blocks prohibited content / unauthorized links)
-        if (isGroup && !senderIsOwner && body && !body.startsWith(prefix)) {
-          const violation = checkMessageViolation(body, globalSettings, chatSettings);
-          if (violation.violated) {
-            await handleRuleViolation(client, m, remoteJid, sender, violation);
-            return;
+          // Auto-react when enabled
+          const chatSettings = isGroup ? await getSetting(remoteJid) : globalSettings;
+          if (chatSettings.react && body) {
+            client.sendMessage(remoteJid, { react: { text: '✅', key: m.key } }).catch(() => {});
           }
-        }
 
-        // Command handling
-        if (body.startsWith(prefix)) {
-          await handleCommand(client, m, body, prefix);
-          return;
-        }
+          // Check apology messages from suspended admins or banned users
+          if (!senderIsOwner) {
+            await handleApologyMessage(client, sender, body);
+          }
 
-        // Private chat auto-reply powered by Tanza-AI
-        const isPrivate = !isGroup && !remoteJid.includes('status@broadcast');
-        if (isPrivate && body && globalSettings.autoAiPrivate) {
-          const user = await getUser(sender);
-          if (user.banned && !senderIsOwner) {
-            return;
+          // Group rule moderation (blocks prohibited content / unauthorized links)
+          if (isGroup && !senderIsOwner) {
+            const violation = checkMessageViolation(body, globalSettings, chatSettings);
+            if (violation.violated) {
+              await handleRuleViolation(client, m, remoteJid, sender, violation);
+              continue;
+            }
           }
-          // In private bot mode, still allow Tanza-AI only if owner OR configured public
-          if (globalSettings.mode === 'private' && !senderIsOwner) {
-            return;
-          }
+
+          // Private chat auto-reply powered by Tanza-AI
+          const isPrivate = !isGroup && !remoteJid.includes('status@broadcast');
+          if (isPrivate && globalSettings.autoAiPrivate) {
+            const user = await getUser(sender);
+            if (user.banned && !senderIsOwner) {
+              continue;
+            }
+            if (globalSettings.mode === 'private' && !senderIsOwner) {
+              continue;
+            }
 
           const apiKeyState = getTanzaApiKeyStatus();
           if (!apiKeyState.configured) {
@@ -398,7 +448,7 @@ async function startWhatsApp() {
               },
               { quoted: m }
             );
-            return;
+            continue;
           }
 
           appendPmHistory(remoteJid, 'user', body.slice(0, 1200));
@@ -426,6 +476,7 @@ async function startWhatsApp() {
               { text: `Tanza-AI haiwezi kujibu sasa hivi: ${aiResult.error}` },
               { quoted: m }
             );
+          }
           }
         }
       } catch (err) {
@@ -502,8 +553,12 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Auth routes
-app.get('/api/auth/status', (req, res) => {
+// Auth routes (issue both HMAC Bearer token and HttpOnly persistent cookie)
+app.get('/api/auth/status', async (req, res) => {
+  try {
+    const saved = await loadSessionBackup('owner-passcode-hash');
+    if (saved) setClaimedPasscodeHash(saved);
+  } catch {}
   const authState = getAuthState();
   res.json({
     ok: true,
@@ -513,27 +568,41 @@ app.get('/api/auth/status', (req, res) => {
   });
 });
 
-app.post('/api/auth/setup', (req, res) => {
+app.post('/api/auth/setup', async (req, res) => {
+  try {
+    const saved = await loadSessionBackup('owner-passcode-hash');
+    if (saved) setClaimedPasscodeHash(saved);
+  } catch {}
   const passcode = String(req.body?.passcode || '');
   const result = claimInitialPasscode(passcode);
   if (!result.ok) {
     return res.status(400).json(result);
   }
+  if (result.hash) {
+    saveSessionBackup('owner-passcode-hash', result.hash).catch(() => {});
+  }
   const session = createSessionToken();
+  setAuthCookie(res, session.token);
   return res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const saved = await loadSessionBackup('owner-passcode-hash');
+    if (saved) setClaimedPasscodeHash(saved);
+  } catch {}
   const passcode = String(req.body?.passcode || '');
   if (!verifyOwnerPasscode(passcode)) {
     return res.status(401).json({ ok: false, error: 'Passcode sio sahihi.' });
   }
   const session = createSessionToken();
+  setAuthCookie(res, session.token);
   return res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
 });
 
 app.post('/api/auth/logout', (req, res) => {
   revokeSession(req);
+  clearAuthCookie(res);
   return res.json({ ok: true });
 });
 

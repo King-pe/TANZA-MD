@@ -36,8 +36,9 @@
     'shield-terminal': null,
   };
 
-  // Owner session Bearer token kept strictly in JS memory (never localStorage)
+  // Owner session Bearer token kept strictly in JS memory; HttpOnly cookie persists session across reloads
   let authToken = '';
+  let isAuthenticated = false;
   let authNeedsSetup = false;
   let selectedEndpointId = 'text';
   let endpointsCatalog = [];
@@ -57,25 +58,33 @@
   }
 
   async function apiFetch(path, options = {}) {
-    const headers = Object.assign({}, options.headers || {});
+    const headers = Object.assign({ 'X-Requested-With': 'Tanza-MD' }, options.headers || {});
     if (options.body && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
     if (authToken) {
       headers.Authorization = `Bearer ${authToken}`;
     }
-    const res = await fetch(path, Object.assign({}, options, { headers }));
+    const res = await fetch(
+      path,
+      Object.assign({ credentials: 'same-origin' }, options, { headers })
+    );
     let data = {};
     try {
       data = await res.json();
     } catch {
       data = { ok: false, error: `HTTP ${res.status}` };
     }
+    if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/setup') {
+      isAuthenticated = false;
+      authToken = '';
+      refreshAuthStatus().catch(() => {});
+    }
     return { status: res.status, data };
   }
 
   function ensureOwnerAuth(actionHint) {
-    if (authToken) return true;
+    if (isAuthenticated || authToken) return true;
     openAuthPanel(actionHint);
     return false;
   }
@@ -114,7 +123,7 @@
     if (viewId === 'pinger') loadPinger();
     if (viewId === 'protection') loadProtection();
     if (viewId === 'ai') loadTanzaAi();
-    if (viewId === 'settings' && authToken) loadOwnerSettings();
+    if (viewId === 'settings' && isAuthenticated) loadOwnerSettings();
   }
 
   function formatTime(iso) {
@@ -147,7 +156,8 @@
   async function refreshAuthStatus() {
     const { data } = await apiFetch('/api/auth/status');
     authNeedsSetup = Boolean(data.needsSetup);
-    const signedIn = Boolean(data.authenticated && authToken);
+    isAuthenticated = Boolean(data.authenticated || authToken);
+    const signedIn = isAuthenticated;
 
     $('sidebar-auth-state').textContent = signedIn
       ? 'Owner authenticated'
@@ -407,7 +417,7 @@
       }
     }
 
-    if (authToken) {
+    if (isAuthenticated) {
       loadOwnerSettings();
     }
   }
@@ -461,11 +471,11 @@
       $('ai-tester-payload').value = JSON.stringify(DEFAULT_PAYLOADS.text, null, 2);
     }
     renderEndpointsList();
-    if (authToken) loadOwnerSettings();
+    if (isAuthenticated) loadOwnerSettings();
   }
 
   async function loadOwnerSettings() {
-    if (!authToken) return;
+    if (!isAuthenticated && !authToken) return;
     const { data } = await apiFetch('/api/settings');
     if (!data.ok || !data.settings) return;
     const s = data.settings;
@@ -525,6 +535,7 @@
     $('btn-logout').addEventListener('click', async () => {
       await apiFetch('/api/auth/logout', { method: 'POST' });
       authToken = '';
+      isAuthenticated = false;
       await refreshAuthStatus();
       showToast('Umetoka kwenye owner session.', 'info');
     });
@@ -542,6 +553,7 @@
         return;
       }
       authToken = data.token;
+      isAuthenticated = true;
       closeAuthPanel();
       await refreshAuthStatus();
       await loadOwnerSettings();

@@ -102,20 +102,20 @@ function buildMenuText(globalSettings, prefix) {
 async function handleCommand(sock, m, body, prefix = '.') {
   const from = m.key.remoteJid;
   const isGroup = from.endsWith('@g.us');
-  const sender = m.key.participant || from;
+  const sender = m.key.fromMe ? getBotJid(sock) : (m.key.participant || from);
   const args = body.trim().split(/\s+/).slice(1);
   const command = body.slice(prefix.length).trim().split(/\s+/).shift().toLowerCase();
 
   const globalSettings = await getSetting('global');
-  const senderIsOwner = isOwner(sender, sock, globalSettings);
+  const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, sock, globalSettings);
 
   const reply = async (text) => {
     await sock.sendMessage(from, { text }, { quoted: m });
   };
 
-  // Enforce Public / Private Mode
-  if (globalSettings.mode === 'private' && !senderIsOwner) {
-    if (!isGroup && command !== 'menu' && command !== 'help') {
+  // Enforce Public / Private Mode (.menu and .help always work so users can inspect status)
+  if (globalSettings.mode === 'private' && !senderIsOwner && command !== 'menu' && command !== 'help') {
+    if (!isGroup) {
       await reply('Tanza-MD ipo kwenye *PRIVATE MODE*. Mmiliki wa bot pekee ndiye anayeweza kutumia amri sasa hivi.');
     }
     return;
@@ -160,14 +160,18 @@ async function handleCommand(sock, m, body, prefix = '.') {
       const menuText = buildMenuText(globalSettings, prefix);
       const imageBuffer = getMenuImagePayload();
       if (imageBuffer) {
-        await sock.sendMessage(
-          from,
-          { image: imageBuffer, caption: menuText },
-          { quoted: m }
-        );
-      } else {
-        await reply(menuText);
+        try {
+          await sock.sendMessage(
+            from,
+            { image: imageBuffer, caption: menuText },
+            { quoted: m }
+          );
+          break;
+        } catch (err) {
+          console.warn('Menu image send failed, falling back to text:', err.message);
+        }
       }
+      await reply(menuText);
       break;
     }
 
