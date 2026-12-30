@@ -14,7 +14,7 @@ function loadBaileys() {
 }
 
 const config = require('./config');
-const { handleCommand } = require('./handlers');
+const { handleCommand, buildMenuText, getMenuImagePayload } = require('./handlers');
 const {
   connectDB,
   isMongoReady,
@@ -481,7 +481,8 @@ async function startWhatsApp() {
 
           if (matchedPrefix) {
             const cmdName = commandBody.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() || '';
-            console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} isGroup=${isGroup} type=${chatUpdate.type || 'unknown'}`);
+            const jidType = isGroup ? 'group' : remoteJid.endsWith('@lid') ? 'lid' : 'dm';
+            console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} jidType=${jidType} type=${chatUpdate.type || 'unknown'}`);
             await handleCommand(client, m, commandBody, matchedPrefix);
             continue;
           }
@@ -1067,6 +1068,35 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
       error: 'Imeshindwa kutengeneza pairing code. Hakikisha uko kwenye host inayoishi muda mrefu (Render/Railway/VPS) na bonyeza Reset Session kisha jaribu tena.',
       details: err.message,
     });
+  }
+});
+
+app.post('/api/whatsapp/test-menu', requireOwnerAuth, async (req, res) => {
+  const liveConn = getRealConnectionState();
+  if (!liveConn.connected || !client?.user?.id) {
+    return res.status(400).json({
+      ok: false,
+      error: 'WhatsApp bado haijaunganishwa live. Scan QR au weka Pairing Code kwanza.',
+    });
+  }
+  try {
+    const globalSettings = await getSetting('global');
+    const prefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
+    const selfJid = `${getBareNumber(client.user.id)}@s.whatsapp.net`;
+    const menuText = buildMenuText(globalSettings, prefix, client.user.name || config.botName);
+    const imageBuffer = getMenuImagePayload();
+    if (imageBuffer) {
+      try {
+        await client.sendMessage(selfJid, { image: imageBuffer, caption: menuText });
+      } catch {
+        await client.sendMessage(selfJid, { text: menuText });
+      }
+    } else {
+      await client.sendMessage(selfJid, { text: menuText });
+    }
+    return res.json({ ok: true, sentTo: selfJid, message: 'Menu imetumwa kwenye Message yourself (WhatsApp).' });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err.message || 'Imeshindwa kutuma test menu.' });
   }
 });
 

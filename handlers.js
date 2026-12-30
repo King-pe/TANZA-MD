@@ -50,59 +50,96 @@ function getMenuImagePayload() {
   return null;
 }
 
-function buildMenuText(globalSettings, prefix) {
-  const modeLabel = globalSettings.mode === 'public' ? 'PUBLIC' : 'PRIVATE (Owner Only)';
+function formatUptimeShort(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+function formatNowEat() {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Dar_es_Salaam',
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleString();
+  }
+}
+
+function buildMenuText(globalSettings, prefix = '.', pushName = '') {
+  const modeLabel = globalSettings.mode === 'public' ? 'PUBLIC' : 'PRIVATE';
   const aiPrivateLabel = globalSettings.autoAiPrivate ? 'ON' : 'OFF';
   const guardLabel = globalSettings.antiKickEnabled ? 'ON' : 'OFF';
   const deployUrl = globalSettings.deployedUrl || 'Configured on Dashboard';
+  const displayName = String(pushName || config.botName || 'Owner').trim().slice(0, 32);
+  const totalCmds = 40;
 
   return [
-    `*TANZA-MD WHATSAPP BOT*`,
-    `Mode: *${modeLabel}* | Prefix: *${prefix}*`,
-    `Tanza-AI PM: *${aiPrivateLabel}* | Anti-Kick: *${guardLabel}*`,
+    `╭────────────────────────╮`,
+    `│  ⚡ *TANZA-MD V2*`,
+    `│  _Smart Power · Swahili AI_`,
+    `├────────────────────────┤`,
+    `│ Hey — *${displayName}*`,
+    `│ Date: ${formatNowEat()}`,
+    `│ Uptime: *${formatUptimeShort(process.uptime())}*`,
+    `│ Mode: *${modeLabel}* | Prefix: *${prefix}*`,
+    `│ Cmds: *${totalCmds}* | Guard: *${guardLabel}* | AI PM: *${aiPrivateLabel}*`,
+    `╰────────────────────────╯`,
     ``,
-    `*Owner Controls*`,
-    `  ${prefix}public — Fungua bot itumiwe na kila mtu`,
-    `  ${prefix}private — Funga bot itumiwe na mmiliki tu`,
-    `  ${prefix}antiguard on|off — Zuia bot kutolewa group`,
-    `  ${prefix}autorejoin on|off — Rudi automatic kwenye group`,
-    `  ${prefix}aigroup on|off — Washa/zima AI kwenye group`,
-    `  ${prefix}lockdown off — Ondoa lockdown ya group`,
-    `  ${prefix}ban @user <sababu> — Funga akaunti ya user`,
-    `  ${prefix}unban <namba> — Fungua akaunti ya user`,
-    `  ${prefix}approve <namba> — Kubali msamaha na mrudishe admin`,
-    `  ${prefix}banned — Orodha ya waliofungiwa`,
-    `  ${prefix}apologies — Maombi ya msamaha yanayosubiri`,
-    `  ${prefix}pair <namba|@user> — Mshirikishe mtu atumie Tanza-AI yako`,
-    `  ${prefix}unpair <namba|@user> — Ondoa ruhusa ya Tanza-AI`,
-    `  ${prefix}paired — Orodha ya wanaotumia Tanza-AI yako`,
-    `  ${prefix}setowner <namba> — Weka namba ya mmiliki`,
+    `╭── 『 *OWNER & ACCESS* 』`,
+    `│ ${prefix}public — Washa mode ya umma`,
+    `│ ${prefix}private — Funga kwa mmiliki tu`,
+    `│ ${prefix}antiguard on|off — Anti-kick`,
+    `│ ${prefix}autorejoin on|off — Auto-rejoin`,
+    `│ ${prefix}aigroup on|off — AI kwenye group`,
+    `│ ${prefix}lockdown off — Ondoa lockdown`,
+    `│ ${prefix}ban @user <sababu> — Funga user`,
+    `│ ${prefix}unban <namba> — Fungua user`,
+    `│ ${prefix}approve <namba> — Rudisha admin`,
+    `│ ${prefix}banned | ${prefix}apologies`,
+    `│ ${prefix}pair <namba|@user> — Shirikisha AI`,
+    `│ ${prefix}unpair <namba|@user> | ${prefix}paired`,
+    `│ ${prefix}setowner <namba> — Badili mmiliki`,
+    `╰────────────────────`,
     ``,
-    `*Tanza-AI (11 Official Endpoints)*`,
-    `  ${prefix}ai <swali> — Text AI (Swahili/English)`,
-    `  ${prefix}powerful <swali> — Tanza AI Powerful`,
-    `  ${prefix}voice <maandishi> — Badili maandishi kuwa sauti`,
-    `  ${prefix}translate <lugha> <ujumbe> — Tafsiri (sw/en/fr)`,
-    `  ${prefix}code <lugha> <maelezo> — Tengeneza code`,
-    `  ${prefix}image <maelezo> — Vector blueprint prompt`,
-    `  ${prefix}shield <payload> — Tanza-AI Shield scan`,
-    `  ${prefix}shieldlog — Shield live terminal stream`,
+    `╭── 『 *TANZA-AI (11 APIs)* 』`,
+    `│ ${prefix}ai <swali> — Text AI (SW/EN)`,
+    `│ ${prefix}powerful <swali> — Deep Reasoning`,
+    `│ ${prefix}voice <maandishi> — Text to Voice`,
+    `│ ${prefix}translate <lugha> <ujumbe>`,
+    `│ ${prefix}code <lugha> <maelezo>`,
+    `│ ${prefix}image <maelezo> — Vector studio`,
+    `│ ${prefix}shield <payload> — Security scan`,
+    `│ ${prefix}shieldlog — Live shield stream`,
+    `╰────────────────────`,
     ``,
-    `*Group Management*`,
-    `  ${prefix}kick @user | ${prefix}add <namba>`,
-    `  ${prefix}promote @user | ${prefix}demote @user`,
-    `  ${prefix}open | ${prefix}close | ${prefix}tagall`,
-    `  ${prefix}groupinfo | ${prefix}link | ${prefix}resetlink`,
-    `  ${prefix}groupname <jina> | ${prefix}groupdesc <maelezo>`,
+    `╭── 『 *GROUP MANAGEMENT* 』`,
+    `│ ${prefix}kick @user | ${prefix}add <namba>`,
+    `│ ${prefix}promote @user | ${prefix}demote @user`,
+    `│ ${prefix}open | ${prefix}close | ${prefix}tagall`,
+    `│ ${prefix}groupinfo | ${prefix}link | ${prefix}resetlink`,
+    `│ ${prefix}groupname <jina> | ${prefix}groupdesc <txt>`,
+    `╰────────────────────`,
     ``,
-    `*Media & Utility*`,
-    `  ${prefix}play <wimbo> — Pakua sauti ya YouTube`,
-    `  ${prefix}tiktok <link> — Pakua video ya TikTok`,
-    `  ${prefix}react on|off | ${prefix}statusview on|off`,
-    `  ${prefix}statuscomment on|off | ${prefix}setstatusreply <msg>`,
-    `  ${prefix}walink <namba> <ujumbe> | ${prefix}ping | ${prefix}botstatus`,
+    `╭── 『 *MEDIA & UTILITY* 』`,
+    `│ ${prefix}play <wimbo> — YouTube audio`,
+    `│ ${prefix}tiktok <link> — TikTok video`,
+    `│ ${prefix}react on|off | ${prefix}statusview on|off`,
+    `│ ${prefix}statuscomment on|off | ${prefix}setstatusreply`,
+    `│ ${prefix}walink <namba> <ujumbe>`,
+    `│ ${prefix}ping | ${prefix}botstatus | ${prefix}menu`,
+    `╰────────────────────`,
     ``,
-    `Deploy URL: ${deployUrl}`,
+    `_Deploy: ${deployUrl}_`,
   ].join('\n');
 }
 
@@ -117,12 +154,23 @@ async function handleCommand(sock, m, body, prefix = '.') {
   const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, sock, globalSettings);
   const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
 
+  const targetFallbackJid = m.key.fromMe && from.endsWith('@lid') ? getBotJid(sock) : '';
+
   const reply = async (text) => {
     try {
       await sock.sendMessage(from, { text }, { quoted: m });
     } catch (err) {
       console.warn('Quoted reply failed, retrying without quote:', err.message);
-      await sock.sendMessage(from, { text });
+      try {
+        await sock.sendMessage(from, { text });
+      } catch (err2) {
+        if (targetFallbackJid) {
+          console.warn('Direct reply to @lid failed, retrying bot self JID:', err2.message);
+          await sock.sendMessage(targetFallbackJid, { text });
+        } else {
+          throw err2;
+        }
+      }
     }
   };
 
@@ -176,27 +224,36 @@ async function handleCommand(sock, m, body, prefix = '.') {
   switch (command) {
     case 'menu':
     case 'help': {
-      const menuText = buildMenuText(globalSettings, prefix);
+      const pushName = m.pushName || sock.user?.name || config.botName;
+      const menuText = buildMenuText(globalSettings, prefix, pushName);
       const imageBuffer = getMenuImagePayload();
+      const sendTargets = targetFallbackJid ? [from, targetFallbackJid] : [from];
+      let sentOk = false;
+
       if (imageBuffer) {
-        try {
-          await sock.sendMessage(
-            from,
-            { image: imageBuffer, caption: menuText },
-            { quoted: m }
-          );
-          break;
-        } catch (err) {
-          console.warn('Menu image send with quote failed, trying without quote:', err.message);
+        for (const targetJid of sendTargets) {
+          if (sentOk) break;
           try {
-            await sock.sendMessage(from, { image: imageBuffer, caption: menuText });
-            break;
-          } catch (err2) {
-            console.warn('Menu image send failed, falling back to text:', err2.message);
+            await sock.sendMessage(
+              targetJid,
+              { image: imageBuffer, caption: menuText },
+              { quoted: m }
+            );
+            sentOk = true;
+          } catch (err) {
+            console.warn('Menu image with quote failed, retrying without quote:', err.message);
+            try {
+              await sock.sendMessage(targetJid, { image: imageBuffer, caption: menuText });
+              sentOk = true;
+            } catch (err2) {
+              console.warn(`Menu image send failed for ${targetJid}:`, err2.message);
+            }
           }
         }
       }
-      await reply(menuText);
+      if (!sentOk) {
+        await reply(menuText);
+      }
       break;
     }
 

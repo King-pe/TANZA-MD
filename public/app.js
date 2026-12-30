@@ -873,6 +873,23 @@
 
     $('btn-refresh-qr').addEventListener('click', loadWhatsAppStatus);
 
+    $('btn-send-test-menu')?.addEventListener('click', async () => {
+      if (!ensureOwnerAuth('Ingia kama mmiliki kutuma test .menu.')) return;
+      const btn = $('btn-send-test-menu');
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        const { data } = await apiFetch('/api/whatsapp/test-menu', { method: 'POST' });
+        showToast(
+          data.ok ? data.message || 'Test .menu imetumwa!' : data.error || 'Imeshindwa kutuma.',
+          data.ok ? 'success' : 'error'
+        );
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Send Test .menu';
+      }
+    });
+
     $('btn-reset-session').addEventListener('click', async () => {
       if (!ensureOwnerAuth()) return;
       const { data } = await apiFetch('/api/whatsapp/reset', { method: 'POST' });
