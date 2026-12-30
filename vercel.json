@@ -6,16 +6,24 @@
       "use": "@vercel/node",
       "config": {
         "includeFiles": [
-          "public/**",
-          "firebase-applet-config.json"
+          "firebase-applet-config.json",
+          "public/index.html",
+          "public/assets/**"
         ]
       }
+    },
+    {
+      "src": "public/**/*",
+      "use": "@vercel/static"
     }
   ],
   "routes": [
-    {
-      "src": "/(.*)",
-      "dest": "index.js"
-    }
+    { "src": "/api/(.*)", "dest": "index.js" },
+    { "src": "/firebase-applet-config.json", "dest": "index.js" },
+    { "src": "/qr", "dest": "index.js" },
+    { "src": "/status", "dest": "index.js" },
+    { "src": "/assets/(.*)", "dest": "/public/assets/$1" },
+    { "src": "/(styles\\.css|app\\.js|firebase-client\\.js)", "dest": "/public/$1" },
+    { "src": "/(.*)", "dest": "index.js" }
   ]
 }
