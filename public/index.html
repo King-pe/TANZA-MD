@@ -177,6 +177,8 @@
                   <li><code class="mono">.private</code> — Funga kwa mmiliki tu</li>
                   <li><code class="mono">.antiguard on|off</code> — Ulinzi wa group</li>
                   <li><code class="mono">.autorejoin on|off</code> — Kurudi group</li>
+                  <li><code class="mono">.pair &lt;namba&gt;</code> — Shirikisha Tanza-AI</li>
+                  <li><code class="mono">.unpair</code> / <code class="mono">.paired</code> — Simamia AI</li>
                   <li><code class="mono">.approve &lt;namba&gt;</code> — Rudisha admin</li>
                   <li><code class="mono">.ban</code> / <code class="mono">.unban</code> — Funga akaunti</li>
                 </ul>
@@ -458,13 +460,9 @@
               <span class="meta-inline" id="ai-key-status">Checking key...</span>
             </div>
             <p class="panel-desc">
-              Endpoint: <code class="mono">https://www.ptaditech.xyz/api/v1</code> · Authentication: <code class="mono">Authorization: Bearer</code>. Key inahifadhiwa server-side pekee na haionyeshwi tena kwenye browser.
+              Endpoint: <code class="mono">https://www.ptaditech.xyz/api/v1</code> · Authentication: <code class="mono">Authorization: Bearer</code>. Bot inatumia moja kwa moja <code class="mono">TANZA_AI_API_KEY</code> kutoka kwenye Environment Variables za Vercel/server.
             </p>
             <form id="ai-config-form" class="inline-form">
-              <label class="field field-grow">
-                <span class="field-label">Session Tanza-AI API Key (optional override for env)</span>
-                <input type="password" id="ai-api-key-input" placeholder="tanza_live_..." autocomplete="off" />
-              </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="chk-ai-private" />
                 <span>Auto-Reply Private (PM)</span>

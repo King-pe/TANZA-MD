@@ -719,12 +719,7 @@
         autoAiPrivate: $('chk-ai-private').checked,
         autoAiGroup: $('chk-ai-group').checked,
       };
-      const typedKey = $('ai-api-key-input').value.trim();
-      if (typedKey) {
-        payload.tanzaApiKey = typedKey;
-      }
       await updateSettings(payload, 'Mipangilio ya Tanza-AI imehifadhiwa.');
-      $('ai-api-key-input').value = '';
     });
 
     $('ai-tester-form').addEventListener('submit', async (e) => {

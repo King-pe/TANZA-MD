@@ -14,9 +14,6 @@ const memoryPingTargets = [];
 const memoryPingHistory = [];
 const memoryAiHistory = [];
 
-// Runtime-only Tanza-AI API key override (never persisted to disk or echoed in GET responses)
-let sessionTanzaApiKey = '';
-
 const DEFAULT_BANNED_WORDS = [
   'porn',
   'xxx',
@@ -52,6 +49,7 @@ function createDefaultGlobalSetting() {
     blockLinks: true,
     warningLimit: 2,
     bannedWords: [...DEFAULT_BANNED_WORDS],
+    pairedAiUsers: [],
     allowOwnerBypassProtection: false,
   };
 }
@@ -237,20 +235,61 @@ function listGroupGuards() {
 }
 
 function getTanzaApiKey() {
-  if (sessionTanzaApiKey) return sessionTanzaApiKey;
-  return (process.env.TANZA_AI_API_KEY || '').trim();
+  const raw = String(process.env.TANZA_AI_API_KEY || '').trim();
+  return raw.replace(/^['"]|['"]$/g, '').trim();
 }
 
 function getTanzaApiKeyStatus() {
-  if (sessionTanzaApiKey) return { configured: true, source: 'session' };
-  if (process.env.TANZA_AI_API_KEY && process.env.TANZA_AI_API_KEY.trim()) {
+  const key = getTanzaApiKey();
+  if (key) {
     return { configured: true, source: 'env' };
   }
   return { configured: false, source: 'none' };
 }
 
-function setSessionTanzaApiKey(key) {
-  sessionTanzaApiKey = String(key || '').trim();
+function normalizePairedPhone(phoneOrJid) {
+  const raw = String(phoneOrJid || '').split('@')[0].split(':')[0];
+  return config.normalizePhone(raw);
+}
+
+async function listPairedAiUsers() {
+  const settings = await getSetting('global');
+  return Array.isArray(settings.pairedAiUsers) ? settings.pairedAiUsers : [];
+}
+
+async function isPairedAiUser(phoneOrJid) {
+  const phone = normalizePairedPhone(phoneOrJid);
+  if (!phone) return false;
+  const list = await listPairedAiUsers();
+  return list.includes(phone);
+}
+
+async function addPairedAiUser(phoneOrJid) {
+  const phone = normalizePairedPhone(phoneOrJid);
+  if (!phone || phone.length < 9) {
+    return { ok: false, error: 'Namba sio sahihi. Tumia format: 255712345678' };
+  }
+  const list = await listPairedAiUsers();
+  if (list.includes(phone)) {
+    return { ok: true, phone, alreadyPaired: true, list };
+  }
+  const next = [...list, phone];
+  await updateSetting('global', { pairedAiUsers: next });
+  return { ok: true, phone, alreadyPaired: false, list: next };
+}
+
+async function removePairedAiUser(phoneOrJid) {
+  const phone = normalizePairedPhone(phoneOrJid);
+  if (!phone) {
+    return { ok: false, error: 'Namba sio sahihi.' };
+  }
+  const list = await listPairedAiUsers();
+  if (!list.includes(phone)) {
+    return { ok: false, error: `Namba ${phone} haipo kwenye orodha ya walioshirikishwa AI.` };
+  }
+  const next = list.filter((p) => p !== phone);
+  await updateSetting('global', { pairedAiUsers: next });
+  return { ok: true, phone, list: next };
 }
 
 function getPingTargets() {
@@ -343,7 +382,10 @@ module.exports = {
   listGroupGuards,
   getTanzaApiKey,
   getTanzaApiKeyStatus,
-  setSessionTanzaApiKey,
+  listPairedAiUsers,
+  isPairedAiUser,
+  addPairedAiUser,
+  removePairedAiUser,
   getPingTargets,
   addPingTarget,
   removePingTarget,

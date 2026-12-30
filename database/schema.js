@@ -20,6 +20,7 @@ const SettingSchema = new mongoose.Schema({
   blockLinks: { type: Boolean, default: true },
   warningLimit: { type: Number, default: 2 },
   bannedWords: { type: [String], default: [] },
+  pairedAiUsers: { type: [String], default: [] },
 });
 
 const SessionSchema = new mongoose.Schema({

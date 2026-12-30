@@ -26,7 +26,7 @@ const {
   listBannedUsers,
   listGroupGuards,
   getTanzaApiKeyStatus,
-  setSessionTanzaApiKey,
+  isPairedAiUser,
   getAiHistory,
   saveSessionBackup,
   loadSessionBackup,
@@ -435,21 +435,22 @@ async function startWhatsApp() {
             if (user.banned && !senderIsOwner) {
               continue;
             }
-            if (globalSettings.mode === 'private' && !senderIsOwner) {
+            const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
+            if (globalSettings.mode === 'private' && !senderIsPaired) {
               continue;
             }
 
-          const apiKeyState = getTanzaApiKeyStatus();
-          if (!apiKeyState.configured) {
-            await client.sendMessage(
-              remoteJid,
-              {
-                text: `Habari! Mimi ni *Tanza-MD*. Tanza-AI API key haijawekwa bado. Tafadhali mmiliki aweke *TANZA_AI_API_KEY* kwenye dashboard au tumia amri *${prefix}menu*.`,
-              },
-              { quoted: m }
-            );
-            continue;
-          }
+            const apiKeyState = getTanzaApiKeyStatus();
+            if (!apiKeyState.configured) {
+              await client.sendMessage(
+                remoteJid,
+                {
+                  text: `Habari! Mimi ni *Tanza-MD*. TANZA_AI_API_KEY haijawekwa kwenye Environment Variables za server/Vercel bado. Tumia amri *${prefix}menu*.`,
+                },
+                { quoted: m }
+              );
+              continue;
+            }
 
           appendPmHistory(remoteJid, 'user', body.slice(0, 1200));
           const history = pmChatMemory.get(remoteJid) || [];
@@ -881,11 +882,6 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
       .map((w) => sanitizeText(String(w || ''), 40).toLowerCase())
       .filter(Boolean)
       .slice(0, 100);
-  }
-
-  // Optional runtime-only Tanza-AI API key update (never written to disk or returned)
-  if (typeof body.tanzaApiKey === 'string') {
-    setSessionTanzaApiKey(body.tanzaApiKey);
   }
 
   const saved = await updateSetting('global', updates);

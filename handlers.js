@@ -14,6 +14,10 @@ const {
   updateUser,
   listBannedUsers,
   listGroupGuards,
+  listPairedAiUsers,
+  isPairedAiUser,
+  addPairedAiUser,
+  removePairedAiUser,
 } = require('./database/db');
 const {
   getBareNumber,
@@ -69,6 +73,9 @@ function buildMenuText(globalSettings, prefix) {
     `  ${prefix}approve <namba> — Kubali msamaha na mrudishe admin`,
     `  ${prefix}banned — Orodha ya waliofungiwa`,
     `  ${prefix}apologies — Maombi ya msamaha yanayosubiri`,
+    `  ${prefix}pair <namba|@user> — Mshirikishe mtu atumie Tanza-AI yako`,
+    `  ${prefix}unpair <namba|@user> — Ondoa ruhusa ya Tanza-AI`,
+    `  ${prefix}paired — Orodha ya wanaotumia Tanza-AI yako`,
     `  ${prefix}setowner <namba> — Weka namba ya mmiliki`,
     ``,
     `*Tanza-AI (11 Official Endpoints)*`,
@@ -108,17 +115,24 @@ async function handleCommand(sock, m, body, prefix = '.') {
 
   const globalSettings = await getSetting('global');
   const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, sock, globalSettings);
+  const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
 
   const reply = async (text) => {
     await sock.sendMessage(from, { text }, { quoted: m });
   };
 
-  // Enforce Public / Private Mode (.menu and .help always work so users can inspect status)
-  if (globalSettings.mode === 'private' && !senderIsOwner && command !== 'menu' && command !== 'help') {
-    if (!isGroup) {
-      await reply('Tanza-MD ipo kwenye *PRIVATE MODE*. Mmiliki wa bot pekee ndiye anayeweza kutumia amri sasa hivi.');
+  // Commands allowed for paired AI users even when bot is in Private Mode
+  const pairedAllowedCommands = ['menu', 'help', 'ping', 'ai', 'tanza', 'powerful', 'voice', 'translate', 'code', 'image'];
+
+  // Enforce Public / Private Mode (.menu and .help always work; paired users can use Tanza-AI commands)
+  if (globalSettings.mode === 'private' && !senderIsOwner) {
+    const canUsePaired = senderIsPaired && pairedAllowedCommands.includes(command);
+    if (!canUsePaired && command !== 'menu' && command !== 'help') {
+      if (!isGroup) {
+        await reply('Tanza-MD ipo kwenye *PRIVATE MODE*. Mmiliki wa bot pekee ndiye anayeweza kutumia amri sasa hivi.');
+      }
+      return;
     }
-    return;
   }
 
   // Enforce banned user restriction
@@ -267,6 +281,62 @@ async function handleCommand(sock, m, body, prefix = '.') {
         await reply(`Tumia: ${prefix}aigroup on|off`);
       }
       break;
+
+    case 'pair': {
+      if (!(await requireOwner())) return;
+      if (args[0]?.toLowerCase() === 'list') {
+        const list = await listPairedAiUsers();
+        if (!list.length) return reply('Hakuna mtu aliyeshirikishwa Tanza-AI bado.');
+        const lines = list.map((p, i) => `${i + 1}. ${p}`);
+        return reply(`*Waliounganishwa na Tanza-AI (${list.length})*\n\n${lines.join('\n')}`);
+      }
+      const ctx = m.message?.extendedTextMessage?.contextInfo;
+      const targetJid = ctx?.mentionedJid?.[0] || ctx?.participant || toJid(args[0]);
+      if (!targetJid) {
+        return reply(`Tumia: ${prefix}pair 255712345678\nAu tag mtu / reply ujumbe wake na ${prefix}pair`);
+      }
+      const result = await addPairedAiUser(targetJid);
+      if (!result.ok) return reply(result.error);
+      if (result.alreadyPaired) {
+        return reply(`Namba *${result.phone}* tayari imeshirikishwa Tanza-AI yako.`);
+      }
+      await reply(
+        `Imefanikiwa! *${result.phone}* sasa anaweza kutumia *Tanza-AI* yako kwenye inbox (PM) na amri za AI (${prefix}ai, ${prefix}powerful, ${prefix}voice, ${prefix}translate, ${prefix}code, ${prefix}image).\n\n` +
+          `Kuondoa ruhusa: ${prefix}unpair ${result.phone}`
+      );
+      try {
+        await sock.sendMessage(toJid(result.phone), {
+          text:
+            `Habari! Mmiliki wa *Tanza-MD* amekushirikisha *Tanza-AI*.\n\n` +
+            `Sasa unaweza kuuliza maswali moja kwa moja hapa inbox au kutumia amri kama *${prefix}ai*, *${prefix}powerful*, *${prefix}translate*, *${prefix}code*, *${prefix}voice*, na *${prefix}menu*.`,
+        });
+      } catch {
+        // Ignore if direct message cannot be delivered immediately
+      }
+      break;
+    }
+
+    case 'unpair': {
+      if (!(await requireOwner())) return;
+      const ctx = m.message?.extendedTextMessage?.contextInfo;
+      const targetJid = ctx?.mentionedJid?.[0] || ctx?.participant || toJid(args[0]);
+      if (!targetJid) {
+        return reply(`Tumia: ${prefix}unpair 255712345678 au tag mtu.`);
+      }
+      const result = await removePairedAiUser(targetJid);
+      if (!result.ok) return reply(result.error);
+      await reply(`Ruhusa ya Tanza-AI imeondolewa kwa *${result.phone}*.`);
+      break;
+    }
+
+    case 'paired': {
+      if (!(await requireOwner())) return;
+      const list = await listPairedAiUsers();
+      if (!list.length) return reply('Hakuna mtu aliyeshirikishwa Tanza-AI bado.');
+      const lines = list.map((p, i) => `${i + 1}. ${p}`);
+      await reply(`*Waliounganishwa na Tanza-AI (${list.length})*\n\n${lines.join('\n')}`);
+      break;
+    }
 
     case 'lockdown':
       if (!(await requireOwner())) return;
