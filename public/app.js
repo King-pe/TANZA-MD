@@ -212,8 +212,14 @@
       qrImg.classList.add('hidden');
       qrEmpty.classList.remove('hidden');
       $('qr-empty-title').textContent = 'Bot is Connected';
-      $('qr-empty-desc').textContent = `Imeunganishwa na ${data.user?.name || 'Tanza-MD'} (${data.user?.phone || ''}).`;
+      $('qr-empty-desc').textContent = `Imeunganishwa kama ${data.browserLabel || 'Google Chrome (Ubuntu)'} · ${data.user?.phone || ''}.`;
       $('btn-wa-logout').classList.remove('hidden');
+    } else if (data.connectionStatus === 'completing_link') {
+      qrImg.classList.add('hidden');
+      qrEmpty.classList.remove('hidden');
+      $('qr-empty-title').textContent = 'Completing Browser Link';
+      $('qr-empty-desc').textContent = 'WhatsApp imepokea uthibitisho. Inakamilisha muunganisho wa browser...';
+      $('btn-wa-logout').classList.add('hidden');
     } else if (data.qrDataUrl) {
       qrImg.src = data.qrDataUrl;
       qrImg.classList.remove('hidden');
@@ -224,7 +230,7 @@
       qrEmpty.classList.remove('hidden');
       $('qr-empty-title').textContent = 'Waiting for QR / Pairing';
       $('qr-empty-desc').textContent =
-        'Tumia Pairing Code upande wa kushoto au subiri sekunde chache QR mpya itengenezwe.';
+        'Subiri sekunde chache QR ionekane, kisha scan au tumia Pairing Code upande wa kushoto.';
       $('btn-wa-logout').classList.add('hidden');
     }
 
@@ -768,10 +774,14 @@
       switchView(hashView);
     }
 
-    // Periodic refresh for live status, QR, and keep-alive metrics
+    // Fast 3s refresh while linking on Connect Device so QR & pairing transitions stay fresh
+    setInterval(() => {
+      if (activeView === 'connect') loadWhatsAppStatus();
+    }, 3000);
+
+    // Periodic refresh for overview and keep-alive metrics
     setInterval(() => {
       if (activeView === 'overview') loadOverview();
-      if (activeView === 'connect') loadWhatsAppStatus();
       if (activeView === 'pinger') loadPinger();
     }, 10000);
   }

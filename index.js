@@ -7,7 +7,9 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const {
   default: makeWASocket,
+  Browsers,
   DisconnectReason,
+  makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
@@ -26,6 +28,9 @@ const {
   getTanzaApiKeyStatus,
   setSessionTanzaApiKey,
   getAiHistory,
+  saveSessionBackup,
+  loadSessionBackup,
+  clearSessionBackup,
 } = require('./database/db');
 const {
   getBareNumber,
@@ -140,26 +145,51 @@ function getMessageText(m) {
   );
 }
 
+const SESSION_BACKUP_ID = 'tanza-md-creds';
+const BROWSER_PROFILE = Browsers.ubuntu('Chrome');
+const BROWSER_LABEL = 'Google Chrome (Ubuntu)';
+const waLogger = pino({ level: 'silent' });
+let wsHandshakeReady = false;
+
 function clearSessionDir() {
   try {
     fs.rmSync(SESSION_PATH, { recursive: true, force: true });
   } catch (err) {
     console.warn('Could not remove session directory:', err.message);
   }
+  clearSessionBackup(SESSION_BACKUP_ID).catch(() => {});
 }
 
-async function waitForSocketReady(timeoutMs = 8000) {
+async function restoreSessionFromMongoIfNeeded() {
+  const credsPath = path.join(SESSION_PATH, 'creds.json');
+  if (fs.existsSync(credsPath)) return;
+  const backup = await loadSessionBackup(SESSION_BACKUP_ID);
+  if (backup) {
+    try {
+      fs.mkdirSync(SESSION_PATH, { recursive: true });
+      fs.writeFileSync(credsPath, backup, 'utf8');
+      console.log('✅ Restored WhatsApp session creds from MongoDB');
+    } catch (err) {
+      console.warn('Could not restore session creds:', err.message);
+    }
+  }
+}
+
+async function waitForPairingReady(timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (client && typeof client.requestPairingCode === 'function') {
       const wsState = client.ws?.readyState ?? client.ws?.socket?.readyState;
-      if (wsState === undefined || wsState === 1 || wsState === 0) {
+      const isOpen = wsState === 1;
+      // Wait until the Noise handshake completes (QR received or WS open)
+      if ((isOpen && wsHandshakeReady) || Boolean(currentQr)) {
+        await new Promise((r) => setTimeout(r, 400));
         return true;
       }
     }
     await new Promise((r) => setTimeout(r, 300));
   }
-  return Boolean(client && typeof client.requestPairingCode === 'function');
+  return Boolean(client && typeof client.requestPairingCode === 'function' && (currentQr || wsHandshakeReady));
 }
 
 async function startWhatsApp() {
@@ -175,11 +205,14 @@ async function startWhatsApp() {
 
     currentQr = null;
     currentQrDataUrl = null;
+    wsHandshakeReady = false;
     connectionStatus = 'starting';
     lastError = '';
 
     try {
       fs.mkdirSync(SESSION_PATH, { recursive: true });
+      await restoreSessionFromMongoIfNeeded();
+
       const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
       let version = undefined;
       try {
@@ -189,23 +222,48 @@ async function startWhatsApp() {
         // Fallback to bundled Baileys version when offline
       }
 
+      const persistCreds = async () => {
+        await saveCreds();
+        try {
+          const credsPath = path.join(SESSION_PATH, 'creds.json');
+          if (fs.existsSync(credsPath)) {
+            const raw = fs.readFileSync(credsPath, 'utf8');
+            await saveSessionBackup(SESSION_BACKUP_ID, raw);
+          }
+        } catch {}
+      };
+
     client = makeWASocket({
       version,
-      logger: pino({ level: 'silent' }),
-      auth: state,
+      logger: waLogger,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, waLogger),
+      },
       printQRInTerminal: false,
-      browser: ['Tanza-MD', 'Chrome', '120.0.0'],
+      browser: BROWSER_PROFILE,
+      markOnlineOnConnect: false,
       syncFullHistory: false,
+      generateHighQualityLinkPreview: false,
       keepAliveIntervalMs: 30000,
       connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      retryRequestDelayMs: 500,
+      getMessage: async () => undefined,
     });
 
     client.ev.on('connection.update', async (update) => {
       const { connection, qr, lastDisconnect } = update;
-      if (connection) connectionStatus = connection;
+      if (connection) {
+        connectionStatus = connection;
+        if (connection === 'connecting' || connection === 'open') {
+          wsHandshakeReady = true;
+        }
+      }
 
       if (qr) {
         currentQr = qr;
+        wsHandshakeReady = true;
         try {
           currentQrDataUrl = await qrcode.toDataURL(qr, { width: 320, margin: 2 });
         } catch {
@@ -218,8 +276,8 @@ async function startWhatsApp() {
         currentQrDataUrl = null;
         isConnected = true;
         lastPairingCode = '';
-        console.log('✅ Tanza-MD WhatsApp connected');
-        // Cache invite codes for all joined groups so auto-rejoin is ready
+        lastError = '';
+        console.log(`✅ Tanza-MD WhatsApp connected as ${BROWSER_LABEL}`);
         try {
           const groups = await client.groupFetchAllParticipating();
           for (const groupJid of Object.keys(groups || {})) {
@@ -230,8 +288,18 @@ async function startWhatsApp() {
 
       if (connection === 'close') {
         isConnected = false;
+        wsHandshakeReady = false;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
-        lastError = `Disconnected (${statusCode || 'unknown'})`;
+
+        // Status 515 (restartRequired) happens right after successful QR scan or pairing code entry!
+        if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
+          connectionStatus = 'completing_link';
+          lastError = '';
+          console.log('🔄 Completing WhatsApp browser link (restart required 515)...');
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 500);
+          return;
+        }
+
         const loggedOut =
           statusCode === DisconnectReason.loggedOut ||
           statusCode === 401 ||
@@ -239,16 +307,18 @@ async function startWhatsApp() {
           statusCode === 405;
 
         if (loggedOut) {
+          lastError = `Session expired (${statusCode}). Scan QR or request a new Pairing Code.`;
           console.log('⚠️ WhatsApp session cleared after logout/error:', statusCode);
           clearSessionDir();
-          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 12000);
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 4000);
         } else {
-          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 6000);
+          lastError = `Reconnecting (${statusCode || 'network'})`;
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 3000);
         }
       }
     });
 
-    client.ev.on('creds.update', saveCreds);
+    client.ev.on('creds.update', persistCreds);
 
     client.ev.on('messages.upsert', async (chatUpdate) => {
       try {
@@ -540,6 +610,8 @@ app.get('/api/whatsapp/status', (req, res) => {
     ok: true,
     connected: isConnected,
     connectionStatus,
+    browserLabel: BROWSER_LABEL,
+    sessionPersisted: isMongoReady(),
     qrAvailable: Boolean(currentQrDataUrl),
     qrDataUrl: currentQrDataUrl,
     pairingCode: verifySession(req) ? lastPairingCode : '',
@@ -571,13 +643,13 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
     if (!client || connectionStatus === 'error' || connectionStatus === 'close') {
       await startWhatsApp();
     }
-    const ready = await waitForSocketReady(8000);
+    const ready = await waitForPairingReady(15000);
     if (!ready || !client || typeof client.requestPairingCode !== 'function') {
       return res.status(503).json({
         ok: false,
         error: lastError
-          ? `WhatsApp socket imeshindwa kuanza: ${lastError}`
-          : 'WhatsApp socket bado inawaka. Subiri sekunde chache kisha jaribu tena.',
+          ? `WhatsApp socket haijawa tayari: ${lastError}`
+          : 'Muunganisho wa WhatsApp unachukua muda mrefu. Bonyeza "Reset Session" kisha subiri QR ionekane halafu jaribu Pairing Code.',
       });
     }
 
@@ -592,16 +664,18 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
     const formatted = String(code || '').match(/.{1,4}/g)?.join('-') || String(code);
     lastPairingCode = formatted;
     lastPairingPhone = cleanPhone;
+    lastError = '';
     return res.json({
       ok: true,
       phoneNumber: cleanPhone,
       pairingCode: formatted,
       rawCode: code,
+      browserLabel: BROWSER_LABEL,
     });
   } catch (err) {
     return res.status(502).json({
       ok: false,
-      error: 'Imeshindwa kutengeneza pairing code. Jaribu Reset Session kisha subiri sekunde 10.',
+      error: 'Imeshindwa kutengeneza pairing code. Hakikisha QR imeonekana au bonyeza Reset Session kisha jaribu tena.',
       details: err.message,
     });
   }

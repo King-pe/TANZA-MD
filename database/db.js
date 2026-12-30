@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('../config');
-const { Setting, User } = require('./schema');
+const { Setting, User, Session } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
@@ -293,6 +293,43 @@ function getAiHistory() {
   return memoryAiHistory;
 }
 
+async function saveSessionBackup(sessionId, jsonString) {
+  if (!isMongoReady() || !jsonString) return false;
+  try {
+    await Session.findOneAndUpdate(
+      { id: sessionId },
+      { session: jsonString },
+      { new: true, upsert: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn('Session backup save failed:', err.message);
+    return false;
+  }
+}
+
+async function loadSessionBackup(sessionId) {
+  if (!isMongoReady()) return null;
+  try {
+    const doc = await Session.findOne({ id: sessionId }).lean();
+    return doc?.session || null;
+  } catch (err) {
+    console.warn('Session backup load failed:', err.message);
+    return null;
+  }
+}
+
+async function clearSessionBackup(sessionId) {
+  if (!isMongoReady()) return false;
+  try {
+    await Session.deleteOne({ id: sessionId });
+    return true;
+  } catch (err) {
+    console.warn('Session backup clear failed:', err.message);
+    return false;
+  }
+}
+
 module.exports = {
   connectDB,
   isMongoReady,
@@ -314,4 +351,7 @@ module.exports = {
   getPingHistory,
   recordAiHistory,
   getAiHistory,
+  saveSessionBackup,
+  loadSessionBackup,
+  clearSessionBackup,
 };
