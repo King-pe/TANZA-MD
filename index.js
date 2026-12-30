@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const qrcode = require('qrcode');
 const pino = require('pino');
@@ -63,7 +64,45 @@ const {
   sanitizeText,
 } = require('./lib/security');
 
-const SESSION_PATH = path.resolve(process.cwd(), process.env.SESSION_FILE || 'auth_info_baileys');
+function isDirWritable(dirPath) {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    const probeFile = path.join(dirPath, `.write-test-${Date.now()}`);
+    fs.writeFileSync(probeFile, 'ok');
+    fs.unlinkSync(probeFile);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveSessionPath() {
+  const rawName = (process.env.SESSION_FILE || 'auth_info_baileys').trim();
+  const safeName = path.basename(rawName) || 'auth_info_baileys';
+  const isServerless = Boolean(
+    process.env.VERCEL ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.LAMBDA_TASK_ROOT ||
+      process.cwd().startsWith('/var/task')
+  );
+
+  const tmpPath = path.join(os.tmpdir(), safeName);
+  if (isServerless) {
+    fs.mkdirSync(tmpPath, { recursive: true });
+    return tmpPath;
+  }
+
+  const localPath = path.resolve(process.cwd(), safeName);
+  if (isDirWritable(localPath)) {
+    return localPath;
+  }
+
+  console.warn(`⚠️ ${localPath} is read-only; using writable temp directory ${tmpPath}`);
+  fs.mkdirSync(tmpPath, { recursive: true });
+  return tmpPath;
+}
+
+const SESSION_PATH = resolveSessionPath();
 const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
 
 // Global WhatsApp socket state
@@ -76,6 +115,7 @@ let lastError = '';
 let lastPairingCode = '';
 let lastPairingPhone = '';
 let reconnectTimer = null;
+let startPromise = null;
 
 // Rolling private chat memory per JID for Tanza-AI
 const pmChatMemory = new Map();
@@ -100,26 +140,54 @@ function getMessageText(m) {
   );
 }
 
+function clearSessionDir() {
+  try {
+    fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+  } catch (err) {
+    console.warn('Could not remove session directory:', err.message);
+  }
+}
+
+async function waitForSocketReady(timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (client && typeof client.requestPairingCode === 'function') {
+      const wsState = client.ws?.readyState ?? client.ws?.socket?.readyState;
+      if (wsState === undefined || wsState === 1 || wsState === 0) {
+        return true;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return Boolean(client && typeof client.requestPairingCode === 'function');
+}
+
 async function startWhatsApp() {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+  if (startPromise) {
+    return startPromise;
   }
 
-  currentQr = null;
-  currentQrDataUrl = null;
-  connectionStatus = 'starting';
-  lastError = '';
-
-  try {
-    const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
-    let version = undefined;
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      version = latest.version;
-    } catch {
-      // Fallback to bundled Baileys version when offline
+  startPromise = (async () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
+
+    currentQr = null;
+    currentQrDataUrl = null;
+    connectionStatus = 'starting';
+    lastError = '';
+
+    try {
+      fs.mkdirSync(SESSION_PATH, { recursive: true });
+      const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
+      let version = undefined;
+      try {
+        const latest = await fetchLatestBaileysVersion();
+        version = latest.version;
+      } catch {
+        // Fallback to bundled Baileys version when offline
+      }
 
     client = makeWASocket({
       version,
@@ -172,9 +240,7 @@ async function startWhatsApp() {
 
         if (loggedOut) {
           console.log('⚠️ WhatsApp session cleared after logout/error:', statusCode);
-          try {
-            fs.rmSync(SESSION_PATH, { recursive: true, force: true });
-          } catch {}
+          clearSessionDir();
           reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 12000);
         } else {
           reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 6000);
@@ -332,7 +398,12 @@ async function startWhatsApp() {
     connectionStatus = 'error';
     lastError = err.message;
     console.error('Failed to start Tanza-MD WhatsApp client:', err.message);
+  } finally {
+    startPromise = null;
   }
+  })();
+
+  return startPromise;
 }
 
 // Express setup
@@ -495,14 +566,28 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
       error: 'Tanza-MD tayari imeunganishwa kwenye WhatsApp. Reset session kwanza ili kuunganisha namba nyingine.',
     });
   }
-  if (!client || typeof client.requestPairingCode !== 'function') {
-    return res.status(503).json({
-      ok: false,
-      error: 'WhatsApp socket bado inawaka. Subiri sekunde chache kisha jaribu tena.',
-    });
-  }
 
   try {
+    if (!client || connectionStatus === 'error' || connectionStatus === 'close') {
+      await startWhatsApp();
+    }
+    const ready = await waitForSocketReady(8000);
+    if (!ready || !client || typeof client.requestPairingCode !== 'function') {
+      return res.status(503).json({
+        ok: false,
+        error: lastError
+          ? `WhatsApp socket imeshindwa kuanza: ${lastError}`
+          : 'WhatsApp socket bado inawaka. Subiri sekunde chache kisha jaribu tena.',
+      });
+    }
+
+    if (client.authState?.creds?.registered) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Session ya zamani bado ipo. Bonyeza "Reset Session" kwanza kisha jaribu tena.',
+      });
+    }
+
     const code = await client.requestPairingCode(cleanPhone);
     const formatted = String(code || '').match(/.{1,4}/g)?.join('-') || String(code);
     lastPairingCode = formatted;
@@ -527,13 +612,15 @@ app.post('/api/whatsapp/reset', requireOwnerAuth, async (req, res) => {
     if (client) {
       try { client.end(undefined); } catch {}
     }
-    fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+    clearSessionDir();
+    client = null;
     isConnected = false;
     currentQr = null;
     currentQrDataUrl = null;
     lastPairingCode = '';
     lastPairingPhone = '';
-    setTimeout(() => startWhatsApp().catch(console.error), 1500);
+    lastError = '';
+    startWhatsApp().catch(console.error);
     return res.json({ ok: true, message: 'Session imefutwa. QR code na pairing mpya zinatengenezwa.' });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
@@ -788,17 +875,29 @@ app.get('*', (req, res) => {
 
 const PORT = Number(process.env.PORT) || 3000;
 
-async function bootstrap() {
+let bootstrapped = false;
+async function bootstrapServices() {
+  if (bootstrapped) return;
+  bootstrapped = true;
   await connectDB();
   await startPinger();
   startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Tanza-MD Control Server listening on http://0.0.0.0:${PORT}`);
-  });
 }
 
-bootstrap().catch((err) => {
-  console.error('Fatal bootstrap error:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  bootstrapServices()
+    .then(() => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`🌐 Tanza-MD Control Server listening on http://0.0.0.0:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Fatal bootstrap error:', err);
+      process.exit(1);
+    });
+} else {
+  // Serverless import (e.g., Vercel)
+  bootstrapServices().catch((err) => console.error('Serverless bootstrap error:', err.message));
+}
+
+module.exports = app;
