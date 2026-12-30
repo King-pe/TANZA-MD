@@ -288,6 +288,70 @@
     $('btn-logout').classList.toggle('hidden', !signedIn);
   }
 
+  function makeSvgIcon(type, size = 15) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', type === 'check' ? '2.6' : '2.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    if (type === 'check') {
+      const poly = document.createElementNS(ns, 'polyline');
+      poly.setAttribute('points', '20 6 9 17 4 12');
+      svg.appendChild(poly);
+    } else {
+      svg.setAttribute('class', 'icon-lock');
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '4');
+      rect.setAttribute('y', '11');
+      rect.setAttribute('width', '16');
+      rect.setAttribute('height', '10');
+      rect.setAttribute('rx', '2');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M8 11V7a4 4 0 0 1 8 0v4');
+      svg.appendChild(rect);
+      svg.appendChild(path);
+    }
+    return svg;
+  }
+
+  function formatConnectionLabel(status) {
+    switch (status) {
+      case 'open':
+        return 'Connected';
+      case 'completing_link':
+        return 'Completing link...';
+      case 'connecting':
+        return 'Connecting...';
+      case 'reconnecting':
+        return 'Reconnecting...';
+      case 'starting':
+        return 'Starting...';
+      case 'close':
+        return 'Disconnected';
+      case 'error':
+        return 'Connection error';
+      default:
+        return status || 'Waiting';
+    }
+  }
+
+  function setLockedBadge(el, label, iconSize = 15) {
+    clearEl(el);
+    const wrap = document.createElement('span');
+    wrap.className = 'conn-inline-badge';
+    wrap.appendChild(makeSvgIcon('check', iconSize));
+    wrap.appendChild(makeSvgIcon('lock', Math.max(12, iconSize - 1)));
+    const text = document.createElement('span');
+    text.textContent = label;
+    wrap.appendChild(text);
+    el.appendChild(wrap);
+  }
+
   async function loadOverview() {
     const { data } = await apiFetch('/api/overview');
     if (!data.ok) return;
@@ -296,10 +360,16 @@
     const counts = data.counts;
     const pinger = data.pinger;
 
-    $('kpi-wa-status').textContent = bot.connected ? 'Connected' : bot.connectionStatus;
-    $('kpi-wa-sub').textContent = bot.user
-      ? `${bot.user.name} · ${bot.user.phone}`
-      : 'Link via pairing code or QR';
+    const kpiWa = $('kpi-wa-status');
+    if (bot.connected && bot.sessionLocked) {
+      setLockedBadge(kpiWa, 'Connected', 18);
+      $('kpi-wa-sub').textContent = bot.user
+        ? `Locked · ${bot.user.name} · ${bot.user.phone}`
+        : 'Session verified & locked';
+    } else {
+      kpiWa.textContent = formatConnectionLabel(bot.connectionStatus);
+      $('kpi-wa-sub').textContent = 'Not linked — scan QR or pair code';
+    }
 
     $('kpi-mode').textContent = bot.mode === 'public' ? 'Public' : 'Private';
     $('kpi-mode-sub').textContent =
@@ -335,45 +405,66 @@
     const { data } = await apiFetch('/api/whatsapp/status');
     if (!data.ok) return;
 
-    $('wa-conn-status').textContent = data.connected
-      ? `Connected (${data.user?.phone || ''})`
-      : data.connectionStatus;
+    const connStatusEl = $('wa-conn-status');
+    const isVerifiedLocked = Boolean(data.connected && data.sessionLocked);
+
+    if (isVerifiedLocked) {
+      setLockedBadge(
+        connStatusEl,
+        data.user?.phone ? `Connected · ${data.user.phone}` : 'Connected & Locked',
+        14
+      );
+    } else {
+      connStatusEl.textContent = formatConnectionLabel(data.connectionStatus);
+    }
 
     const qrImg = $('qr-image');
+    const qrLocked = $('qr-locked-panel');
     const qrEmpty = $('qr-empty');
-    if (data.connected) {
+    if (isVerifiedLocked) {
       qrImg.classList.add('hidden');
-      qrEmpty.classList.remove('hidden');
-      $('qr-empty-title').textContent = 'Bot is Connected';
-      $('qr-empty-desc').textContent = `Imeunganishwa kama ${data.browserLabel || 'Google Chrome (Ubuntu)'} · ${data.user?.phone || ''}.`;
+      qrEmpty.classList.add('hidden');
+      qrLocked.classList.remove('hidden');
+      $('qr-locked-desc').textContent = `Imeunganishwa kama ${data.browserLabel || 'Google Chrome (Ubuntu)'}${data.user?.phone ? ` · ${data.user.phone}` : ''}.`;
+      $('qr-locked-meta').textContent = `Verified live · ${formatTime(data.verifiedAt)}`;
       $('btn-wa-logout').classList.remove('hidden');
+      $('pair-result').classList.add('hidden');
     } else if (data.connectionStatus === 'completing_link') {
       qrImg.classList.add('hidden');
+      qrLocked.classList.add('hidden');
       qrEmpty.classList.remove('hidden');
       $('qr-empty-title').textContent = 'Completing Browser Link';
-      $('qr-empty-desc').textContent = 'WhatsApp imepokea uthibitisho. Inakamilisha muunganisho wa browser...';
+      $('qr-empty-desc').textContent = 'WhatsApp imepokea uthibitisho. Inakamilisha muunganisho halisi...';
       $('btn-wa-logout').classList.add('hidden');
     } else if (data.qrDataUrl) {
       qrImg.src = data.qrDataUrl;
       qrImg.classList.remove('hidden');
+      qrLocked.classList.add('hidden');
       qrEmpty.classList.add('hidden');
       $('btn-wa-logout').classList.add('hidden');
     } else {
       qrImg.classList.add('hidden');
+      qrLocked.classList.add('hidden');
       qrEmpty.classList.remove('hidden');
-      $('qr-empty-title').textContent = 'Waiting for QR / Pairing';
+      $('qr-empty-title').textContent =
+        data.connectionStatus === 'reconnecting' ? 'Reconnecting...' : 'Waiting for QR / Pairing';
       $('qr-empty-desc').textContent =
         'Subiri sekunde chache QR ionekane, kisha scan au tumia Pairing Code upande wa kushoto.';
       $('btn-wa-logout').classList.add('hidden');
     }
 
-    if (data.pairingCode) {
+    if (!isVerifiedLocked && data.pairingCode) {
       $('pair-code-value').textContent = data.pairingCode;
       $('pair-result').classList.remove('hidden');
     }
 
+    const liveMeta = $('wa-live-meta');
+    if (liveMeta) {
+      liveMeta.textContent = `Live check: ${formatTime(data.verifiedAt)}`;
+    }
+
     const errEl = $('wa-error-text');
-    if (data.lastError && !data.connected) {
+    if (data.lastError && !isVerifiedLocked) {
       errEl.textContent = data.lastError;
       errEl.classList.remove('hidden');
     } else {
@@ -993,16 +1084,26 @@
       }, 200);
     }
 
-    // Fast 3s refresh while linking on Connect Device so QR & pairing transitions stay fresh
+    // Real-time 2s refresh while linking or verifying on Connect Device
     setInterval(() => {
       if (activeView === 'connect') loadWhatsAppStatus();
-    }, 3000);
+    }, 2000);
 
-    // Periodic refresh for overview and keep-alive metrics
+    // Periodic real-time refresh for overview (5s) and keep-alive metrics (10s)
     setInterval(() => {
       if (activeView === 'overview') loadOverview();
+    }, 5000);
+    setInterval(() => {
       if (activeView === 'pinger') loadPinger();
     }, 10000);
+
+    // Immediately re-check real socket state when tab regains focus
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (activeView === 'connect') loadWhatsAppStatus();
+        if (activeView === 'overview') loadOverview();
+      }
+    });
   }
 
   init();

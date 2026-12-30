@@ -250,6 +250,26 @@
               </div>
               <div class="qr-stage" id="qr-stage">
                 <img id="qr-image" class="qr-img hidden" alt="WhatsApp QR code" />
+                <div id="qr-locked-panel" class="locked-panel hidden" role="status" aria-live="polite">
+                  <div class="locked-icons" aria-hidden="true">
+                    <span class="locked-icon-box ok">
+                      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                      </svg>
+                    </span>
+                    <span class="locked-icon-box lock">
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+                        <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+                      </svg>
+                    </span>
+                  </div>
+                  <div class="locked-title">Bot Imeunganishwa &amp; Imefungwa</div>
+                  <p class="empty-desc" id="qr-locked-desc">
+                    Kifaa kimehakikiwa na session imefungwa salama.
+                  </p>
+                  <div class="locked-meta mono tabular" id="qr-locked-meta"></div>
+                </div>
                 <div id="qr-empty" class="empty-state">
                   <div class="empty-title" id="qr-empty-title">Loading QR Code</div>
                   <p class="empty-desc" id="qr-empty-desc">
@@ -260,6 +280,7 @@
               <div class="action-row top-gap">
                 <button type="button" class="btn btn-secondary" id="btn-refresh-qr">Refresh Status</button>
                 <button type="button" class="btn btn-danger hidden" id="btn-wa-logout">Disconnect Bot</button>
+                <span class="meta-inline tabular" id="wa-live-meta"></span>
               </div>
               <p class="error-text hidden" id="wa-error-text"></p>
             </div>

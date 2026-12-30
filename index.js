@@ -200,34 +200,74 @@ function clearSessionDir() {
 
 async function restoreSessionFromMongoIfNeeded() {
   const credsPath = path.join(SESSION_PATH, 'creds.json');
-  if (fs.existsSync(credsPath)) return;
+  if (fs.existsSync(credsPath)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+      if (!existing?.registered && existing?.pairingCode) {
+        fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+        fs.mkdirSync(SESSION_PATH, { recursive: true });
+        console.log('🧹 Cleared stale unregistered pairing creds on startup');
+      } else {
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
   const backup = await loadSessionBackup(SESSION_BACKUP_ID);
   if (backup) {
     try {
+      const parsed = JSON.parse(backup);
+      if (!parsed?.registered) {
+        console.log('🧹 Skipping unregistered MongoDB session backup');
+        return;
+      }
       fs.mkdirSync(SESSION_PATH, { recursive: true });
       fs.writeFileSync(credsPath, backup, 'utf8');
-      console.log('✅ Restored WhatsApp session creds from MongoDB');
+      console.log('✅ Restored registered WhatsApp session creds from MongoDB');
     } catch (err) {
       console.warn('Could not restore session creds:', err.message);
     }
   }
 }
 
-async function waitForPairingReady(timeoutMs = 15000) {
+async function waitForPairingReady(timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (client && typeof client.requestPairingCode === 'function') {
-      const wsState = client.ws?.readyState ?? client.ws?.socket?.readyState;
-      const isOpen = wsState === 1;
-      // Wait until the Noise handshake completes (QR received or WS open)
-      if ((isOpen && wsHandshakeReady) || Boolean(currentQr)) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (Boolean(currentQr) || wsHandshakeReady) {
+        // Give Noise/companion handshake a moment to settle before requesting pairing code
+        await new Promise((r) => setTimeout(r, 1000));
         return true;
       }
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 250));
   }
   return Boolean(client && typeof client.requestPairingCode === 'function' && (currentQr || wsHandshakeReady));
+}
+
+async function resetUnregisteredSocket() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (client) {
+    try { client.end(undefined); } catch {}
+    client = null;
+  }
+  startPromise = null;
+  isConnected = false;
+  wsHandshakeReady = false;
+  currentQr = null;
+  currentQrDataUrl = null;
+  lastPairingCode = '';
+  lastPairingPhone = '';
+  lastError = '';
+  try {
+    fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+  } catch {}
+  clearSessionBackup(SESSION_BACKUP_ID).catch(() => {});
+  await startWhatsApp();
 }
 
 async function startWhatsApp() {
@@ -263,6 +303,7 @@ async function startWhatsApp() {
       const persistCreds = async () => {
         await saveCreds();
         try {
+          if (!state.creds?.registered) return;
           const credsPath = path.join(SESSION_PATH, 'creds.json');
           if (fs.existsSync(credsPath)) {
             const raw = fs.readFileSync(credsPath, 'utf8');
@@ -302,7 +343,8 @@ async function startWhatsApp() {
       const { connection, qr, lastDisconnect } = update;
       if (connection) {
         connectionStatus = connection;
-        if (connection === 'connecting' || connection === 'open') {
+        // Only mark handshake ready when QR arrives or connection truly opens (never early on 'connecting')
+        if (connection === 'open') {
           wsHandshakeReady = true;
         }
       }
@@ -345,6 +387,9 @@ async function startWhatsApp() {
           reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 500);
           return;
         }
+
+        currentQr = null;
+        currentQrDataUrl = null;
 
         const loggedOut =
           statusCode === DisconnectReason.loggedOut ||
@@ -832,7 +877,30 @@ app.post('/api/firebase/hydrate', async (req, res) => {
 });
 
 // Public-safe overview endpoint
+function getRealConnectionState() {
+  const wsState = client?.ws?.readyState ?? client?.ws?.socket?.readyState;
+  const socketOpen = Boolean(isConnected && client?.user?.id && (wsState === undefined || wsState === 1));
+  return {
+    connected: socketOpen,
+    sessionLocked: socketOpen,
+    connectionStatus: socketOpen
+      ? 'open'
+      : connectionStatus === 'open'
+      ? 'reconnecting'
+      : connectionStatus,
+    user:
+      socketOpen && client?.user
+        ? {
+            name: client.user.name || config.botName,
+            phone: getBareNumber(client.user.id),
+          }
+        : null,
+    verifiedAt: new Date().toISOString(),
+  };
+}
+
 app.get('/api/overview', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const globalSettings = await getSetting('global');
   const pinger = getPingerStatus();
   const guards = listGroupGuards();
@@ -847,6 +915,7 @@ app.get('/api/overview', async (req, res) => {
   const bannedCount = listBannedUsers().length;
   const lockedGroupsCount = guards.filter((g) => g.lockdownActive).length;
   const keyStatus = getTanzaApiKeyStatus();
+  const liveConn = getRealConnectionState();
 
   res.json({
     ok: true,
@@ -854,14 +923,11 @@ app.get('/api/overview', async (req, res) => {
       name: config.botName,
       slug: config.botSlug,
       menuImage: config.menuImagePublicPath,
-      connected: isConnected,
-      connectionStatus,
-      user: client?.user
-        ? {
-            name: client.user.name || config.botName,
-            phone: getBareNumber(client.user.id),
-          }
-        : null,
+      connected: liveConn.connected,
+      sessionLocked: liveConn.sessionLocked,
+      connectionStatus: liveConn.connectionStatus,
+      verifiedAt: liveConn.verifiedAt,
+      user: liveConn.user,
       lastError,
       mode: globalSettings.mode,
       prefix: globalSettings.prefix,
@@ -898,21 +964,23 @@ app.get('/api/overview', async (req, res) => {
   });
 });
 
-// WhatsApp connection status (QR + Pairing)
+// WhatsApp connection status (QR + Pairing) — always live, never cached
 app.get('/api/whatsapp/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const liveConn = getRealConnectionState();
   res.json({
     ok: true,
-    connected: isConnected,
-    connectionStatus,
+    connected: liveConn.connected,
+    sessionLocked: liveConn.sessionLocked,
+    connectionStatus: liveConn.connectionStatus,
+    verifiedAt: liveConn.verifiedAt,
     browserLabel: BROWSER_LABEL,
     sessionPersisted: isMongoReady(),
-    qrAvailable: Boolean(currentQrDataUrl),
-    qrDataUrl: currentQrDataUrl,
-    pairingCode: verifySession(req) ? lastPairingCode : '',
-    pairingPhone: verifySession(req) ? lastPairingPhone : '',
-    user: client?.user
-      ? { name: client.user.name || config.botName, phone: getBareNumber(client.user.id) }
-      : null,
+    qrAvailable: !liveConn.connected && Boolean(currentQrDataUrl),
+    qrDataUrl: liveConn.connected ? null : currentQrDataUrl,
+    pairingCode: !liveConn.connected && verifySession(req) ? lastPairingCode : '',
+    pairingPhone: !liveConn.connected && verifySession(req) ? lastPairingPhone : '',
+    user: liveConn.user,
     lastError,
   });
 });
@@ -934,10 +1002,19 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
   }
 
   try {
-    if (!client || connectionStatus === 'error' || connectionStatus === 'close') {
-      await startWhatsApp();
+    const needsFreshSocket =
+      !client ||
+      connectionStatus === 'error' ||
+      connectionStatus === 'close' ||
+      Boolean(lastPairingCode) ||
+      Boolean(client.authState?.creds?.pairingCode) ||
+      Boolean(client.authState?.creds?.me && !client.authState?.creds?.registered);
+
+    if (needsFreshSocket) {
+      await resetUnregisteredSocket();
     }
-    const ready = await waitForPairingReady(15000);
+
+    const ready = await waitForPairingReady(20000);
     if (!ready || !client || typeof client.requestPairingCode !== 'function') {
       return res.status(503).json({
         ok: false,
@@ -954,6 +1031,7 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
       });
     }
 
+    console.log(`[WA PAIR] Requesting pairing code for ${cleanPhone.slice(0, 4)}***`);
     const code = await client.requestPairingCode(cleanPhone);
     const formatted = String(code || '').match(/.{1,4}/g)?.join('-') || String(code);
     lastPairingCode = formatted;
@@ -967,9 +1045,10 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
       browserLabel: BROWSER_LABEL,
     });
   } catch (err) {
+    console.warn('[WA PAIR] requestPairingCode failed:', err.message);
     return res.status(502).json({
       ok: false,
-      error: 'Imeshindwa kutengeneza pairing code. Hakikisha QR imeonekana au bonyeza Reset Session kisha jaribu tena.',
+      error: 'Imeshindwa kutengeneza pairing code. Hakikisha uko kwenye host inayoishi muda mrefu (Render/Railway/VPS) na bonyeza Reset Session kisha jaribu tena.',
       details: err.message,
     });
   }
