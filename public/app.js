@@ -1,0 +1,780 @@
+(function () {
+  'use strict';
+
+  const VIEW_TITLES = {
+    overview: 'Overview & Menu',
+    connect: 'Connect Device',
+    pinger: 'Live Keep-Alive',
+    protection: 'Group Protection',
+    ai: 'Tanza-AI Studio',
+    settings: 'Owner Settings',
+  };
+
+  const DEFAULT_PAYLOADS = {
+    text: { prompt: 'Habari, nieleze faida 3 za kutumia Tanza-MD WhatsApp bot.' },
+    'text-to-voice': { text: 'Karibu kwenye Tanza-MD na Tanza-AI.', language: 'sw-TZ', voice: 'Kore' },
+    powerful: { prompt: 'Andaa mpango wa siku 30 wa kuendesha group kubwa la biashara WhatsApp.' },
+    chat: {
+      model: 'tanza-ai-powerful',
+      messages: [
+        { role: 'system', content: 'You are Tanza-MD, a helpful Swahili business assistant.' },
+        { role: 'user', content: 'Niambie fursa 3 za teknolojia Tanzania.' },
+      ],
+    },
+    images: { prompt: 'Mount Kilimanjaro at sunrise with clean minimal geometry', size: '1024x1024' },
+    transcriptions: { audio_base64: '', mime_type: 'audio/mp3', language: 'sw' },
+    embeddings: { model: 'tanza-embedding', input: 'Tanza-MD ni bot ya WhatsApp yenye akili bandia.' },
+    code: { prompt: 'Create a REST webhook verifier for M-Pesa callbacks', language: 'typescript' },
+    translate: { text: 'Karibu Tanzania, nchi yenye amani na ubunifu.', from: 'sw', to: 'en' },
+    shield: {
+      target_url: '/api/login',
+      client_ip: '203.0.113.45',
+      user_agent: 'sqlmap/1.7',
+      payload: "username=admin' OR '1'='1 --",
+      auto_block: false,
+    },
+    'shield-terminal': null,
+  };
+
+  // Owner session Bearer token kept strictly in JS memory (never localStorage)
+  let authToken = '';
+  let authNeedsSetup = false;
+  let selectedEndpointId = 'text';
+  let endpointsCatalog = [];
+  let activeView = 'overview';
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function showToast(message, type = 'info') {
+    const el = $('toast');
+    el.textContent = message;
+    el.className = `toast ${type}`;
+    el.classList.remove('hidden');
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => el.classList.add('hidden'), 4500);
+  }
+
+  async function apiFetch(path, options = {}) {
+    const headers = Object.assign({}, options.headers || {});
+    if (options.body && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    const res = await fetch(path, Object.assign({}, options, { headers }));
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = { ok: false, error: `HTTP ${res.status}` };
+    }
+    return { status: res.status, data };
+  }
+
+  function ensureOwnerAuth(actionHint) {
+    if (authToken) return true;
+    openAuthPanel(actionHint);
+    return false;
+  }
+
+  function openAuthPanel(hint) {
+    const panel = $('auth-panel');
+    $('auth-panel-title').textContent = authNeedsSetup
+      ? 'Set Up Owner Passcode (First Run)'
+      : 'Owner Sign In';
+    $('auth-panel-desc').textContent = authNeedsSetup
+      ? 'Weka passcode yako ya mmiliki (angalau herufi 6) kulinda mipangilio ya Tanza-MD. Unaweza pia kuweka ADMIN_PASSCODE kwenye Secrets.'
+      : hint || 'Ingia na owner passcode ili kufanya mabadiliko.';
+    $('auth-submit-btn').textContent = authNeedsSetup ? 'Create Passcode' : 'Sign In';
+    panel.classList.remove('hidden');
+    $('auth-passcode').focus();
+  }
+
+  function closeAuthPanel() {
+    $('auth-panel').classList.add('hidden');
+    $('auth-passcode').value = '';
+  }
+
+  function switchView(viewId) {
+    if (!VIEW_TITLES[viewId]) return;
+    activeView = viewId;
+    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === viewId);
+    });
+    $(`view-${viewId}`).classList.add('active');
+    $('view-title').textContent = VIEW_TITLES[viewId];
+    $('sidebar').classList.remove('open');
+    window.location.hash = viewId;
+
+    if (viewId === 'connect') loadWhatsAppStatus();
+    if (viewId === 'pinger') loadPinger();
+    if (viewId === 'protection') loadProtection();
+    if (viewId === 'ai') loadTanzaAi();
+    if (viewId === 'settings' && authToken) loadOwnerSettings();
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '--:--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '--:--';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function formatUptime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function clearEl(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function makeCell(text, className) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    if (className) td.className = className;
+    return td;
+  }
+
+  async function refreshAuthStatus() {
+    const { data } = await apiFetch('/api/auth/status');
+    authNeedsSetup = Boolean(data.needsSetup);
+    const signedIn = Boolean(data.authenticated && authToken);
+
+    $('sidebar-auth-state').textContent = signedIn
+      ? 'Owner authenticated'
+      : authNeedsSetup
+      ? 'Setup owner passcode'
+      : 'Read-only mode';
+    $('btn-open-auth').classList.toggle('hidden', signedIn);
+    $('btn-open-auth').textContent = authNeedsSetup ? 'Set Owner Passcode' : 'Owner Sign In';
+    $('btn-logout').classList.toggle('hidden', !signedIn);
+  }
+
+  async function loadOverview() {
+    const { data } = await apiFetch('/api/overview');
+    if (!data.ok) return;
+
+    const bot = data.bot;
+    const counts = data.counts;
+    const pinger = data.pinger;
+
+    $('kpi-wa-status').textContent = bot.connected ? 'Connected' : bot.connectionStatus;
+    $('kpi-wa-sub').textContent = bot.user
+      ? `${bot.user.name} · ${bot.user.phone}`
+      : 'Link via pairing code or QR';
+
+    $('kpi-mode').textContent = bot.mode === 'public' ? 'Public' : 'Private';
+    $('kpi-mode-sub').textContent =
+      bot.mode === 'public' ? 'All users can run commands' : 'Owner-only commands';
+
+    $('kpi-pings').textContent = String(pinger.totalPings || 0);
+    $('kpi-latency').textContent = `Avg latency: ${pinger.averageLatencyMs || 0} ms`;
+
+    $('kpi-apologies').textContent = String(counts.pendingApologies || 0);
+    $('kpi-banned').textContent = `${counts.bannedUsers || 0} banned · ${counts.lockedGroups || 0} locked groups`;
+
+    $('mode-btn-private').classList.toggle('active', bot.mode !== 'public');
+    $('mode-btn-public').classList.toggle('active', bot.mode === 'public');
+
+    $('ov-guard-state').textContent = bot.antiKickEnabled ? 'Active' : 'Paused';
+    $('ov-guard-state').className = `state-text ${bot.antiKickEnabled ? 'ok' : 'warn'}`;
+
+    $('ov-ai-state').textContent = data.tanzaAi.configured
+      ? `Configured (${data.tanzaAi.source})`
+      : 'Key required';
+    $('ov-ai-state').className = `state-text ${data.tanzaAi.configured ? 'ok' : 'warn'}`;
+
+    $('ov-deploy-url').textContent = bot.deployedUrl || 'Not configured yet';
+    $('ov-prefix').textContent = bot.prefix || '.';
+    $('overview-db-mode').textContent = bot.dbMode === 'mongodb' ? 'MongoDB connected' : 'In-memory store';
+  }
+
+  async function loadWhatsAppStatus() {
+    const { data } = await apiFetch('/api/whatsapp/status');
+    if (!data.ok) return;
+
+    $('wa-conn-status').textContent = data.connected
+      ? `Connected (${data.user?.phone || ''})`
+      : data.connectionStatus;
+
+    const qrImg = $('qr-image');
+    const qrEmpty = $('qr-empty');
+    if (data.connected) {
+      qrImg.classList.add('hidden');
+      qrEmpty.classList.remove('hidden');
+      $('qr-empty-title').textContent = 'Bot is Connected';
+      $('qr-empty-desc').textContent = `Imeunganishwa na ${data.user?.name || 'Tanza-MD'} (${data.user?.phone || ''}).`;
+      $('btn-wa-logout').classList.remove('hidden');
+    } else if (data.qrDataUrl) {
+      qrImg.src = data.qrDataUrl;
+      qrImg.classList.remove('hidden');
+      qrEmpty.classList.add('hidden');
+      $('btn-wa-logout').classList.add('hidden');
+    } else {
+      qrImg.classList.add('hidden');
+      qrEmpty.classList.remove('hidden');
+      $('qr-empty-title').textContent = 'Waiting for QR / Pairing';
+      $('qr-empty-desc').textContent =
+        'Tumia Pairing Code upande wa kushoto au subiri sekunde chache QR mpya itengenezwe.';
+      $('btn-wa-logout').classList.add('hidden');
+    }
+
+    if (data.pairingCode) {
+      $('pair-code-value').textContent = data.pairingCode;
+      $('pair-result').classList.remove('hidden');
+    }
+
+    const errEl = $('wa-error-text');
+    if (data.lastError && !data.connected) {
+      errEl.textContent = data.lastError;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+  }
+
+  async function loadPinger() {
+    const { data } = await apiFetch('/api/pinger');
+    if (!data.ok) return;
+
+    $('ping-total').textContent = String(data.totalPings || 0);
+    $('ping-success').textContent = `${data.successCount || 0} successful`;
+    $('ping-avg-ms').textContent = `${data.averageLatencyMs || 0} ms`;
+    $('ping-uptime').textContent = formatUptime(data.uptimeSeconds);
+    $('ping-next').textContent = formatTime(data.nextPingAt);
+    $('ping-history-count').textContent = `${(data.history || []).length} logs`;
+
+    const targetsBody = $('ping-targets-tbody');
+    clearEl(targetsBody);
+    const targets = data.targets || [];
+    if (!targets.length) {
+      const tr = document.createElement('tr');
+      const td = makeCell('Hakuna deployed URL bado. Ongeza URL yako ya Vercel au Render hapo juu.', 'empty-desc');
+      td.colSpan = 5;
+      tr.appendChild(td);
+      targetsBody.appendChild(tr);
+    } else {
+      for (const t of targets) {
+        const tr = document.createElement('tr');
+        tr.appendChild(makeCell(t.label || 'Target'));
+        tr.appendChild(makeCell(t.url, 'mono truncate'));
+        tr.appendChild(makeCell(t.lastStatus ? String(t.lastStatus) : 'Pending', 'num'));
+        tr.appendChild(makeCell(t.lastLatencyMs != null ? `${t.lastLatencyMs} ms` : '—', 'num'));
+        const actionTd = document.createElement('td');
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger btn-sm';
+        delBtn.textContent = 'Remove';
+        delBtn.addEventListener('click', async () => {
+          if (!ensureOwnerAuth()) return;
+          const res = await apiFetch(`/api/pinger/targets/${encodeURIComponent(t.id)}`, {
+            method: 'DELETE',
+          });
+          if (res.data.ok) {
+            showToast('Ping target imeondolewa.', 'success');
+            loadPinger();
+          } else {
+            showToast(res.data.error || 'Imeshindwa kuondoa.', 'error');
+          }
+        });
+        actionTd.appendChild(delBtn);
+        tr.appendChild(actionTd);
+        targetsBody.appendChild(tr);
+      }
+    }
+
+    const histBody = $('ping-history-tbody');
+    clearEl(histBody);
+    const history = (data.history || []).slice(0, 20);
+    for (const h of history) {
+      const tr = document.createElement('tr');
+      tr.appendChild(makeCell(formatTime(h.checkedAt), 'tabular'));
+      tr.appendChild(makeCell(h.label || h.url));
+      const resTd = makeCell(h.ok ? 'OK' : h.error || 'Failed', h.ok ? 'state-text ok' : 'state-text bad');
+      tr.appendChild(resTd);
+      tr.appendChild(makeCell(String(h.statusCode || 0), 'num'));
+      tr.appendChild(makeCell(`${h.latencyMs || 0} ms`, 'num'));
+      histBody.appendChild(tr);
+    }
+  }
+
+  async function loadProtection() {
+    const { data } = await apiFetch('/api/protection');
+    if (!data.ok) return;
+
+    const groups = data.groups || [];
+    const suspendedRows = [];
+    for (const g of groups) {
+      for (const a of g.suspendedAdmins || []) {
+        if (!a.restored) {
+          suspendedRows.push({ groupJid: g.id, groupName: g.subject, ...a });
+        }
+      }
+    }
+    $('suspended-count').textContent = `${suspendedRows.length} pending`;
+
+    const suspBody = $('suspended-tbody');
+    clearEl(suspBody);
+    if (!suspendedRows.length) {
+      const tr = document.createElement('tr');
+      const td = makeCell('Hakuna admin aliyesimamishwa sasa hivi.', 'empty-desc');
+      td.colSpan = 4;
+      tr.appendChild(td);
+      suspBody.appendChild(tr);
+    } else {
+      for (const row of suspendedRows) {
+        const tr = document.createElement('tr');
+        tr.appendChild(makeCell(`${row.phone} · ${row.groupName}`));
+        tr.appendChild(makeCell(row.role === 'offender' ? 'Attempted Kick' : 'Lockdown'));
+        tr.appendChild(makeCell(row.apologized ? row.apologyText : 'No apology yet'));
+        const actionTd = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-primary btn-sm';
+        btn.textContent = 'Approve';
+        btn.addEventListener('click', async () => {
+          if (!ensureOwnerAuth()) return;
+          const res = await apiFetch('/api/protection/approve', {
+            method: 'POST',
+            body: JSON.stringify({ groupJid: row.groupJid, phone: row.phone }),
+          });
+          if (res.data.ok) {
+            showToast(`Msamaha umeidhinishwa kwa ${row.phone}.`, 'success');
+            loadProtection();
+            loadOverview();
+          } else {
+            showToast(res.data.error || 'Imeshindwa kuidhinisha.', 'error');
+          }
+        });
+        actionTd.appendChild(btn);
+        tr.appendChild(actionTd);
+        suspBody.appendChild(tr);
+      }
+    }
+
+    const bannedUsers = data.bannedUsers || [];
+    $('banned-count').textContent = `${bannedUsers.length} banned`;
+    const bannedBody = $('banned-tbody');
+    clearEl(bannedBody);
+    if (!bannedUsers.length) {
+      const tr = document.createElement('tr');
+      const td = makeCell('Hakuna akaunti iliyofungiwa.', 'empty-desc');
+      td.colSpan = 3;
+      tr.appendChild(td);
+      bannedBody.appendChild(tr);
+    } else {
+      for (const u of bannedUsers) {
+        const tr = document.createElement('tr');
+        tr.appendChild(makeCell(u.phone, 'mono'));
+        tr.appendChild(makeCell(u.banReason));
+        const actionTd = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary btn-sm';
+        btn.textContent = 'Unban';
+        btn.addEventListener('click', async () => {
+          if (!ensureOwnerAuth()) return;
+          const res = await apiFetch('/api/protection/unban', {
+            method: 'POST',
+            body: JSON.stringify({ phone: u.phone }),
+          });
+          if (res.data.ok) {
+            showToast(`Akaunti ya ${u.phone} imefunguliwa.`, 'success');
+            loadProtection();
+            loadOverview();
+          } else {
+            showToast(res.data.error || 'Imeshindwa kufungua.', 'error');
+          }
+        });
+        actionTd.appendChild(btn);
+        tr.appendChild(actionTd);
+        bannedBody.appendChild(tr);
+      }
+    }
+
+    if (authToken) {
+      loadOwnerSettings();
+    }
+  }
+
+  function renderEndpointsList() {
+    const list = $('endpoint-list');
+    clearEl(list);
+    for (const ep of endpointsCatalog) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `endpoint-row ${ep.id === selectedEndpointId ? 'active' : ''}`;
+
+      const left = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'ep-title';
+      title.textContent = `${ep.number}. ${ep.name}`;
+      const sub = document.createElement('div');
+      sub.className = 'ep-meta';
+      sub.textContent = `${ep.method} ${ep.path}`;
+      left.appendChild(title);
+      left.appendChild(sub);
+
+      const right = document.createElement('div');
+      right.className = 'ep-meta';
+      right.textContent = ep.coins === 0 ? 'Free' : `${ep.coins} coin${ep.coins > 1 ? 's' : ''}`;
+
+      btn.appendChild(left);
+      btn.appendChild(right);
+      btn.addEventListener('click', () => {
+        selectedEndpointId = ep.id;
+        $('tester-title').textContent = `${ep.number}. ${ep.name}`;
+        $('tester-path').textContent = `${ep.method} ${ep.path}`;
+        const defaultBody = DEFAULT_PAYLOADS[ep.id];
+        $('ai-tester-payload').value = defaultBody ? JSON.stringify(defaultBody, null, 2) : '{}';
+        renderEndpointsList();
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  async function loadTanzaAi() {
+    const { data } = await apiFetch('/api/tanza-ai/endpoints');
+    if (!data.ok) return;
+    endpointsCatalog = data.endpoints || [];
+    $('ai-key-status').textContent = data.keyStatus?.configured
+      ? `API key ready (${data.keyStatus.source})`
+      : 'API key missing';
+    $('ai-key-status').className = `meta-inline ${data.keyStatus?.configured ? 'state-text ok' : 'state-text warn'}`;
+
+    if (!$('ai-tester-payload').value.trim()) {
+      $('ai-tester-payload').value = JSON.stringify(DEFAULT_PAYLOADS.text, null, 2);
+    }
+    renderEndpointsList();
+    if (authToken) loadOwnerSettings();
+  }
+
+  async function loadOwnerSettings() {
+    if (!authToken) return;
+    const { data } = await apiFetch('/api/settings');
+    if (!data.ok || !data.settings) return;
+    const s = data.settings;
+
+    $('set-owner').value = s.ownerNumber || '';
+    $('set-prefix').value = s.prefix || '.';
+    $('set-mode').value = s.mode || 'private';
+    $('set-ping-interval').value = Math.round((s.pingIntervalMs || 240000) / 1000);
+    $('set-deploy-url').value = s.deployedUrl || '';
+    $('set-status-reply').value = s.statusreply || '';
+    $('set-statusview').checked = Boolean(s.statusview);
+    $('set-statuscomment').checked = Boolean(s.statuscomment);
+    $('set-react').checked = Boolean(s.react);
+
+    $('chk-antikick').checked = Boolean(s.antiKickEnabled);
+    $('chk-autorejoin').checked = Boolean(s.autoRejoinEnabled);
+    $('chk-lockdown').checked = Boolean(s.antiRogueAdminEnabled);
+    $('chk-moderation').checked = Boolean(s.ruleModerationEnabled);
+    $('chk-blocklinks').checked = Boolean(s.blockLinks);
+    $('input-warning-limit').value = s.warningLimit || 2;
+    $('input-banned-words').value = (s.bannedWords || []).join(', ');
+
+    $('chk-ai-private').checked = Boolean(s.autoAiPrivate);
+    $('chk-ai-group').checked = Boolean(s.autoAiGroup);
+  }
+
+  async function updateSettings(payload, successMsg) {
+    if (!ensureOwnerAuth()) return;
+    const { data } = await apiFetch('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    if (data.ok) {
+      showToast(successMsg || 'Mipangilio imehifadhiwa.', 'success');
+      await loadOverview();
+      if (activeView === 'ai') await loadTanzaAi();
+      if (activeView === 'pinger') await loadPinger();
+    } else {
+      showToast(data.error || 'Imeshindwa kuhifadhi mipangilio.', 'error');
+    }
+  }
+
+  function wireEvents() {
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+    document.querySelectorAll('[data-jump]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.jump));
+    });
+
+    $('btn-top-connect').addEventListener('click', () => switchView('connect'));
+    $('mobile-menu-btn').addEventListener('click', () => $('sidebar').classList.toggle('open'));
+
+    $('btn-open-auth').addEventListener('click', () => openAuthPanel());
+    $('btn-close-auth').addEventListener('click', closeAuthPanel);
+
+    $('btn-logout').addEventListener('click', async () => {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+      authToken = '';
+      await refreshAuthStatus();
+      showToast('Umetoka kwenye owner session.', 'info');
+    });
+
+    $('auth-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const passcode = $('auth-passcode').value;
+      const endpoint = authNeedsSetup ? '/api/auth/setup' : '/api/auth/login';
+      const { data } = await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ passcode }),
+      });
+      if (!data.ok || !data.token) {
+        showToast(data.error || 'Passcode sio sahihi.', 'error');
+        return;
+      }
+      authToken = data.token;
+      closeAuthPanel();
+      await refreshAuthStatus();
+      await loadOwnerSettings();
+      showToast('Owner access imefunguliwa.', 'success');
+    });
+
+    // Quick Mode Segmented Control
+    $('mode-btn-private').addEventListener('click', () =>
+      updateSettings({ mode: 'private' }, 'Bot imewekwa PRIVATE MODE (Owner Only).')
+    );
+    $('mode-btn-public').addEventListener('click', () =>
+      updateSettings({ mode: 'public' }, 'Bot imewekwa PUBLIC MODE.')
+    );
+
+    // Menu Image fallback
+    const menuImg = $('menu-banner-img');
+    menuImg.addEventListener('error', () => {
+      menuImg.classList.add('hidden');
+      $('menu-image-fallback').classList.remove('hidden');
+    });
+
+    // Pair Form
+    $('pair-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ensureOwnerAuth('Ingia kama mmiliki kupata pairing code ya WhatsApp.')) return;
+      const phoneNumber = $('pair-phone').value.trim();
+      const btn = $('btn-request-pair');
+      btn.disabled = true;
+      btn.textContent = 'Generating...';
+      try {
+        const { data } = await apiFetch('/api/whatsapp/pair', {
+          method: 'POST',
+          body: JSON.stringify({ phoneNumber }),
+        });
+        if (data.ok && data.pairingCode) {
+          $('pair-code-value').textContent = data.pairingCode;
+          $('pair-result').classList.remove('hidden');
+          showToast('Pairing code imetengenezwa.', 'success');
+        } else {
+          showToast(data.error || 'Imeshindwa kutengeneza pairing code.', 'error');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Get Pairing Code';
+      }
+    });
+
+    $('btn-copy-pair').addEventListener('click', async () => {
+      const code = $('pair-code-value').textContent.trim();
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast('Pairing code imenakiliwa.', 'success');
+      } catch {
+        showToast('Nakili code kwa mkono.', 'info');
+      }
+    });
+
+    $('btn-refresh-qr').addEventListener('click', loadWhatsAppStatus);
+
+    $('btn-reset-session').addEventListener('click', async () => {
+      if (!ensureOwnerAuth()) return;
+      const { data } = await apiFetch('/api/whatsapp/reset', { method: 'POST' });
+      if (data.ok) {
+        $('pair-result').classList.add('hidden');
+        showToast('Session imefutwa. Inatengeneza QR mpya...', 'success');
+        setTimeout(loadWhatsAppStatus, 3500);
+      } else {
+        showToast(data.error || 'Imeshindwa kureset session.', 'error');
+      }
+    });
+
+    $('btn-wa-logout').addEventListener('click', async () => {
+      if (!ensureOwnerAuth()) return;
+      const { data } = await apiFetch('/api/whatsapp/logout', { method: 'POST' });
+      showToast(data.ok ? 'Bot imetoka WhatsApp.' : data.error, data.ok ? 'success' : 'error');
+      loadWhatsAppStatus();
+    });
+
+    // Keep-Alive Pinger
+    $('ping-target-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ensureOwnerAuth()) return;
+      const label = $('ping-label').value.trim();
+      const url = $('ping-url').value.trim();
+      const { data } = await apiFetch('/api/pinger/targets', {
+        method: 'POST',
+        body: JSON.stringify({ label, url }),
+      });
+      if (data.ok) {
+        $('ping-label').value = '';
+        $('ping-url').value = '';
+        showToast('URL imeongezwa kwenye keep-alive pinger.', 'success');
+        loadPinger();
+      } else {
+        showToast(data.error || 'URL sio sahihi.', 'error');
+      }
+    });
+
+    $('btn-ping-now').addEventListener('click', async () => {
+      if (!ensureOwnerAuth()) return;
+      const btn = $('btn-ping-now');
+      btn.disabled = true;
+      btn.textContent = 'Pinging...';
+      try {
+        const { data } = await apiFetch('/api/pinger/run', { method: 'POST' });
+        if (data.ok) {
+          showToast('Ping cycle imekamilika.', 'success');
+          loadPinger();
+          loadOverview();
+        } else {
+          showToast(data.error || 'Ping imeshindwa.', 'error');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Ping All Now';
+      }
+    });
+
+    // Protection rules save & manual ban
+    $('btn-save-protection').addEventListener('click', async () => {
+      const bannedWords = $('input-banned-words')
+        .value.split(',')
+        .map((w) => w.trim())
+        .filter(Boolean);
+      await updateSettings(
+        {
+          antiKickEnabled: $('chk-antikick').checked,
+          autoRejoinEnabled: $('chk-autorejoin').checked,
+          antiRogueAdminEnabled: $('chk-lockdown').checked,
+          ruleModerationEnabled: $('chk-moderation').checked,
+          blockLinks: $('chk-blocklinks').checked,
+          warningLimit: Number($('input-warning-limit').value) || 2,
+          bannedWords,
+        },
+        'Sheria za ulinzi wa group zimehifadhiwa.'
+      );
+    });
+
+    $('ban-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ensureOwnerAuth()) return;
+      const phone = $('ban-phone').value.trim();
+      const reason = $('ban-reason').value.trim();
+      const { data } = await apiFetch('/api/protection/ban', {
+        method: 'POST',
+        body: JSON.stringify({ phone, reason }),
+      });
+      if (data.ok) {
+        $('ban-phone').value = '';
+        $('ban-reason').value = '';
+        showToast(`Akaunti ya ${data.phone} imefungiwa.`, 'success');
+        loadProtection();
+        loadOverview();
+      } else {
+        showToast(data.error || 'Imeshindwa kufunga akaunti.', 'error');
+      }
+    });
+
+    // Tanza-AI Config & Tester
+    $('ai-config-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        autoAiPrivate: $('chk-ai-private').checked,
+        autoAiGroup: $('chk-ai-group').checked,
+      };
+      const typedKey = $('ai-api-key-input').value.trim();
+      if (typedKey) {
+        payload.tanzaApiKey = typedKey;
+      }
+      await updateSettings(payload, 'Mipangilio ya Tanza-AI imehifadhiwa.');
+      $('ai-api-key-input').value = '';
+    });
+
+    $('ai-tester-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ensureOwnerAuth('Ingia kama mmiliki kujaribu endpoints za Tanza-AI.')) return;
+      let parsedPayload = {};
+      try {
+        const raw = $('ai-tester-payload').value.trim();
+        parsedPayload = raw ? JSON.parse(raw) : {};
+      } catch {
+        showToast('JSON payload sio sahihi.', 'error');
+        return;
+      }
+      const btn = $('btn-run-ai-test');
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        const { data } = await apiFetch('/api/tanza-ai/test', {
+          method: 'POST',
+          body: JSON.stringify({ endpointId: selectedEndpointId, payload: parsedPayload }),
+        });
+        $('ai-test-meta').textContent = `${data.status || ''} · ${data.latencyMs || 0} ms`;
+        $('ai-tester-output').textContent = JSON.stringify(data.ok ? data.data : data, null, 2);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Send Request';
+      }
+    });
+
+    // Owner Settings Form
+    $('settings-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const intervalSec = Number($('set-ping-interval').value) || 240;
+      await updateSettings(
+        {
+          ownerNumber: $('set-owner').value.trim(),
+          prefix: $('set-prefix').value.trim() || '.',
+          mode: $('set-mode').value,
+          pingIntervalMs: Math.max(60, intervalSec) * 1000,
+          deployedUrl: $('set-deploy-url').value.trim(),
+          statusreply: $('set-status-reply').value.trim(),
+          statusview: $('set-statusview').checked,
+          statuscomment: $('set-statuscomment').checked,
+          react: $('set-react').checked,
+        },
+        'Mipangilio ya Tanza-MD imehifadhiwa.'
+      );
+    });
+  }
+
+  async function init() {
+    wireEvents();
+    await refreshAuthStatus();
+    await loadOverview();
+    await loadTanzaAi();
+
+    const hashView = window.location.hash.replace('#', '');
+    if (hashView && VIEW_TITLES[hashView]) {
+      switchView(hashView);
+    }
+
+    // Periodic refresh for live status, QR, and keep-alive metrics
+    setInterval(() => {
+      if (activeView === 'overview') loadOverview();
+      if (activeView === 'connect') loadWhatsAppStatus();
+      if (activeView === 'pinger') loadPinger();
+    }, 10000);
+  }
+
+  init();
+})();

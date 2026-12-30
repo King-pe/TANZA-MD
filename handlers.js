@@ -1,309 +1,674 @@
-const { getSetting, updateSetting } = require('./database/db');
-const whatsapp = require('./lib/whatsapp');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const yts = require('yt-search');
 const ytdl = require('@distube/ytdl-core');
-const fs = require('fs');
 const { Tiktok } = require('@tobyg74/tiktok-api-dl');
 
-async function handleCommand(sock, m, body, prefix) {
-    const isGroup = m.key.remoteJid.endsWith('@g.us');
-    const sender = m.key.participant || m.key.remoteJid;
-    const from = m.key.remoteJid;
-    const args = body.trim().split(/ +/).slice(1);
-    const command = body.slice(prefix.length).trim().split(/ +/).shift().toLowerCase();
+const config = require('./config');
+const whatsapp = require('./lib/whatsapp');
+const {
+  getSetting,
+  updateSetting,
+  getUser,
+  updateUser,
+  listBannedUsers,
+  listGroupGuards,
+} = require('./database/db');
+const {
+  getBareNumber,
+  toJid,
+  getBotJid,
+  isOwner,
+  isGroupAdmin,
+  approveAndRestoreAdmin,
+  liftGroupLockdown,
+} = require('./lib/protection');
+const {
+  askTextAI,
+  askPowerfulAI,
+  textToVoice,
+  generateVectorImage,
+  generateCode,
+  translateText,
+  runShieldScan,
+  getShieldTerminal,
+} = require('./lib/tanza-ai');
 
-    // Helper: Check if user is admin
-    const checkAdmin = async (jid, user) => {
-        try {
-            const metadata = await sock.groupMetadata(jid);
-            const participants = metadata.participants;
-            const participant = participants.find(p => p.id === user);
-            return participant && (participant.admin === 'admin' || participant.admin === 'superadmin');
-        } catch (e) {
-            return false;
-        }
-    };
-
-    // Helper: Check if bot is admin
-    const checkBotAdmin = async (jid) => {
-        const botNumber = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-        return await checkAdmin(jid, botNumber);
-    };
-
-    const reply = async (text) => {
-        await sock.sendMessage(from, { text }, { quoted: m });
-    };
-
-    switch (command) {
-        case 'menu':
-        case 'help':
-            const botNumberForMenu = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-            let botProfilePic;
-            try {
-                botProfilePic = await sock.profilePictureUrl(botNumberForMenu, 'image');
-            } catch {
-                botProfilePic = 'https://i.imgur.com/HeIi0w0.png'; // Picha ya default
-            }
-
-            const menuText = `
-*PETER-MD BOT MENU* 🤖
-
-*👥 Group Management (Admin)*
-  • \`.kick @user\` - Mtoe mtu
-  • \`.add <namba>\` - Ongeza mtu
-  • \`.promote @user\` - Mfanye admin
-  • \`.demote @user\` - Mshushe admin
-  • \`.open\` - Fungua group
-  • \`.close\` - Funga group
-  • \`.tagall\` - Tag wanachama wote
-  • \`.groupinfo\` - Pata maelezo ya group
-  • \`.link\` - Pata link ya group
-  • \`.resetlink\` - Badilisha link ya group
-  • \`.groupname <jina>\` - Badili jina la group
-  • \`.groupdesc <maelezo>\` - Badili maelezo ya group
-
-*📥 Downloader Commands*
-  • \`.play <wimbo>\` - Pakua wimbo
-  • \`.tiktok <link>\` - Pakua video ya TikTok
-
-*⚙️ Bot Settings*
-  • \`.react on|off\` - Washa/Zima auto-react
-  • \`.statusview on|off\` - Washa/Zima auto-view status
-  • \`.statuscomment on|off\` - Washa/Zima auto-reply status
-  • \`.setstatusreply <ujumbe>\` - Weka ujumbe wa status
-
-*🛠️ Utility*
-  • \`.walink <namba> <ujumbe>\` - Tengeneza link ya WhatsApp
-  • \`.qrcode\` - Pata QR code ya bot
-  • \`.botstatus\` - Angalia hali ya bot
-`.trim();
-            await sock.sendMessage(from, { image: { url: botProfilePic }, caption: menuText }, { quoted: m });
-            break;
-
-        case 'kick':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            
-            let userToKick = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
-            if (!userToKick && args[0]) {
-                userToKick = args[0].replace(/[^0-9]/g, '') + '@s.whatsapp.net';
-            }
-            
-            if (!userToKick) return reply('Tag au weka namba ya kumtoa.');
-            await sock.groupParticipantsUpdate(from, [userToKick], 'remove');
-            reply('Tayari!');
-            break;
-
-        case 'add':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            
-            let userToAdd = args[0] ? args[0].replace(/[^0-9]/g, '') + '@s.whatsapp.net' : null;
-            
-            if (!userToAdd) return reply('Weka namba ya kuongeza.');
-            await sock.groupParticipantsUpdate(from, [userToAdd], 'add');
-            reply('Tayari!');
-            break;
-
-        case 'promote':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            let userToPromote = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
-            if (!userToPromote) return reply('Tag mtu wa kumfanya admin.');
-            await sock.groupParticipantsUpdate(from, [userToPromote], 'promote');
-            reply('Tayari!');
-            break;
-
-        case 'demote':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            let userToDemote = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
-            if (!userToDemote) return reply('Tag admin wa kumshusha.');
-            await sock.groupParticipantsUpdate(from, [userToDemote], 'demote');
-            reply('Tayari!');
-            break;
-
-        case 'open':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            await sock.groupSettingUpdate(from, 'not_announcement');
-            reply('Kikundi kimefunguliwa kwa kila mtu.');
-            break;
-
-        case 'close':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            await sock.groupSettingUpdate(from, 'announcement');
-            reply('Kikundi kimefungwa kwa admin tu.');
-            break;
-
-        case 'groupname':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            if (!args.length) return reply('Weka jina jipya.');
-            await sock.groupUpdateSubject(from, args.join(' '));
-            reply('Jina limebadilishwa.');
-            break;
-
-        case 'groupdesc':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            if (!args.length) return reply('Weka maelezo mapya.');
-            await sock.groupUpdateDescription(from, args.join(' '));
-            reply('Maelezo yamebadilishwa.');
-            break;
-
-        case 'tagall':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            const metadata = await sock.groupMetadata(from);
-            let participants = metadata.participants.map(p => p.id);
-            let msg = args.length ? args.join(' ') : 'Habari kila mtu!';
-            await sock.sendMessage(from, { text: msg, mentions: participants });
-            break;
-
-        case 'groupinfo':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            const meta = await sock.groupMetadata(from);
-            let info = `*JINA:* ${meta.subject}\n*ID:* ${meta.id}\n*ADMINS:* ${meta.participants.filter(p => p.admin).length}\n*WASHIRIKI:* ${meta.participants.length}\n*MAELEZO:* ${meta.desc || 'Hakuna'}`;
-            reply(info);
-            break;
-
-        case 'link':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            const code = await sock.groupInviteCode(from);
-            reply(`https://chat.whatsapp.com/${code}`);
-            break;
-
-        case 'resetlink':
-            if (!isGroup) return reply('Amri hii inafanya kazi kwenye vikundi tu.');
-            if (!(await checkAdmin(from, sender))) return reply('Wewe si admin.');
-            if (!(await checkBotAdmin(from))) return reply('Bot lazima awe admin.');
-            await sock.groupRevokeInvite(from);
-            reply('Link imebadilishwa.');
-            break;
-
-        case 'react':
-            if (!args[0]) return reply('Tumia: .react on/off');
-            if (args[0] === 'on') {
-                await updateSetting(from, { react: true });
-                reply('Auto-React imewashwa.');
-            } else if (args[0] === 'off') {
-                await updateSetting(from, { react: false });
-                reply('Auto-React imezimwa.');
-            }
-            break;
-
-        case 'statusview':
-            if (!args[0]) return reply('Tumia: .statusview on/off');
-            if (args[0] === 'on') {
-                await updateSetting('global', { statusview: true });
-                reply('Status Auto-View imewashwa.');
-            } else if (args[0] === 'off') {
-                await updateSetting('global', { statusview: false });
-                reply('Status Auto-View imezimwa.');
-            }
-            break;
-
-        case 'statuscomment':
-            if (!args[0]) return reply('Tumia: .statuscomment on/off');
-            if (args[0] === 'on') {
-                await updateSetting('global', { statuscomment: true });
-                reply('Status Auto-Comment imewashwa.');
-            } else if (args[0] === 'off') {
-                await updateSetting('global', { statuscomment: false });
-                reply('Status Auto-Comment imezimwa.');
-            }
-            break;
-
-        case 'setstatusreply':
-            if (!args.length) return reply('Weka ujumbe wa reply.');
-            await updateSetting('global', { statusreply: args.join(' ') });
-            reply('Ujumbe wa status reply umehifadhiwa.');
-            break;
-
-        case 'play':
-        case 'song':
-            if (!args.length) return reply('❌ Tafadhali taja jina la wimbo. Mfano: .play Diamond Yatapita');
-            
-            try {
-                reply('🔍 Inatafuta wimbo...');
-                const search = await yts(args.join(' '));
-                const video = search.videos[0];
-
-                if (!video) return reply('❌ Wimbo haukupatikana.');
-
-                reply(`🎧 Inapakua: *${video.title}* (${video.timestamp})...`);
-
-                const stream = ytdl(video.url, { filter: 'audioonly' });
-                const filePath = `./${Date.now()}.mp3`;
-                const writeStream = fs.createWriteStream(filePath);
-
-                stream.pipe(writeStream);
-
-                writeStream.on('finish', async () => {
-                    await sock.sendMessage(from, { audio: { url: filePath }, mimetype: 'audio/mp4', ptt: false }, { quoted: m });
-                    fs.unlinkSync(filePath); // Futa faili baada ya kutuma
-                });
-
-            } catch (err) {
-                reply('❌ Hitilafu wakati wa kupakua: ' + err.message);
-            }
-            break;
-
-        case 'tiktok':
-        case 'tt':
-            if (!args[0]) return reply('❌ Weka link ya TikTok. Mfano: .tiktok https://vm.tiktok.com/...');
-            
-            try {
-                reply('⬇️ Inapakua video...');
-                const data = await Tiktok(args[0]);
-
-                if (data.status !== 'success') return reply('❌ Imeshindwa kupata video. Hakikisha link ni public.');
-
-                await sock.sendMessage(from, { 
-                    video: { url: data.result.nowatermark || data.result.watermark }, 
-                    caption: `🎵 *${data.result.description || 'TikTok Video'}*\n👤 ${data.result.author.nickname}` 
-                }, { quoted: m });
-
-            } catch (err) {
-                reply('❌ Hitilafu: ' + err.message);
-            }
-            break;
-
-        case 'walink':
-            if (!args[0]) return reply('Tumia: .walink 255712345678 Ujumbe wako');
-            try {
-                const phone = args[0];
-                const msg = args.slice(1).join(' ') || 'Habari!';
-                if (!whatsapp.isValidPhoneNumber(phone)) {
-                    return reply('❌ Namba sio sahihi. Tumia format: 255712345678');
-                }
-                const link = whatsapp.generateLink(phone, msg);
-                reply(`✅ Link: ${link}`);
-            } catch (err) {
-                reply('❌ Kosa: ' + err.message);
-            }
-            break;
-
-        case 'qrcode':
-            reply('📱 QR Code ni inapatikana kwenye: https://peter-md-8wpz.onrender.com/qr\nScan kwa WhatsApp kuunganisha bot.');
-            break;
-
-        case 'botstatus':
-            const botStatus = sock.user ? `✅ Bot Imeunganishwa\n🤖 Jina: ${sock.user.name || 'Peter-MD'}\n📱 ID: ${sock.user.id.split(':')[0]}` : '❌ Bot haijaunganishwa';
-            reply(botStatus);
-            break;
+function getMenuImagePayload() {
+  try {
+    if (fs.existsSync(config.menuImageFile)) {
+      return fs.readFileSync(config.menuImageFile);
     }
+  } catch (err) {
+    console.warn('Could not load local menu image:', err.message);
+  }
+  return null;
 }
 
-module.exports = { handleCommand };
+function buildMenuText(globalSettings, prefix) {
+  const modeLabel = globalSettings.mode === 'public' ? 'PUBLIC' : 'PRIVATE (Owner Only)';
+  const aiPrivateLabel = globalSettings.autoAiPrivate ? 'ON' : 'OFF';
+  const guardLabel = globalSettings.antiKickEnabled ? 'ON' : 'OFF';
+  const deployUrl = globalSettings.deployedUrl || 'Configured on Dashboard';
+
+  return [
+    `*TANZA-MD WHATSAPP BOT*`,
+    `Mode: *${modeLabel}* | Prefix: *${prefix}*`,
+    `Tanza-AI PM: *${aiPrivateLabel}* | Anti-Kick: *${guardLabel}*`,
+    ``,
+    `*Owner Controls*`,
+    `  ${prefix}public — Fungua bot itumiwe na kila mtu`,
+    `  ${prefix}private — Funga bot itumiwe na mmiliki tu`,
+    `  ${prefix}antiguard on|off — Zuia bot kutolewa group`,
+    `  ${prefix}autorejoin on|off — Rudi automatic kwenye group`,
+    `  ${prefix}aigroup on|off — Washa/zima AI kwenye group`,
+    `  ${prefix}lockdown off — Ondoa lockdown ya group`,
+    `  ${prefix}ban @user <sababu> — Funga akaunti ya user`,
+    `  ${prefix}unban <namba> — Fungua akaunti ya user`,
+    `  ${prefix}approve <namba> — Kubali msamaha na mrudishe admin`,
+    `  ${prefix}banned — Orodha ya waliofungiwa`,
+    `  ${prefix}apologies — Maombi ya msamaha yanayosubiri`,
+    `  ${prefix}setowner <namba> — Weka namba ya mmiliki`,
+    ``,
+    `*Tanza-AI (11 Official Endpoints)*`,
+    `  ${prefix}ai <swali> — Text AI (Swahili/English)`,
+    `  ${prefix}powerful <swali> — Tanza AI Powerful`,
+    `  ${prefix}voice <maandishi> — Badili maandishi kuwa sauti`,
+    `  ${prefix}translate <lugha> <ujumbe> — Tafsiri (sw/en/fr)`,
+    `  ${prefix}code <lugha> <maelezo> — Tengeneza code`,
+    `  ${prefix}image <maelezo> — Vector blueprint prompt`,
+    `  ${prefix}shield <payload> — Tanza-AI Shield scan`,
+    `  ${prefix}shieldlog — Shield live terminal stream`,
+    ``,
+    `*Group Management*`,
+    `  ${prefix}kick @user | ${prefix}add <namba>`,
+    `  ${prefix}promote @user | ${prefix}demote @user`,
+    `  ${prefix}open | ${prefix}close | ${prefix}tagall`,
+    `  ${prefix}groupinfo | ${prefix}link | ${prefix}resetlink`,
+    `  ${prefix}groupname <jina> | ${prefix}groupdesc <maelezo>`,
+    ``,
+    `*Media & Utility*`,
+    `  ${prefix}play <wimbo> — Pakua sauti ya YouTube`,
+    `  ${prefix}tiktok <link> — Pakua video ya TikTok`,
+    `  ${prefix}react on|off | ${prefix}statusview on|off`,
+    `  ${prefix}statuscomment on|off | ${prefix}setstatusreply <msg>`,
+    `  ${prefix}walink <namba> <ujumbe> | ${prefix}ping | ${prefix}botstatus`,
+    ``,
+    `Deploy URL: ${deployUrl}`,
+  ].join('\n');
+}
+
+async function handleCommand(sock, m, body, prefix = '.') {
+  const from = m.key.remoteJid;
+  const isGroup = from.endsWith('@g.us');
+  const sender = m.key.participant || from;
+  const args = body.trim().split(/\s+/).slice(1);
+  const command = body.slice(prefix.length).trim().split(/\s+/).shift().toLowerCase();
+
+  const globalSettings = await getSetting('global');
+  const senderIsOwner = isOwner(sender, sock, globalSettings);
+
+  const reply = async (text) => {
+    await sock.sendMessage(from, { text }, { quoted: m });
+  };
+
+  // Enforce Public / Private Mode
+  if (globalSettings.mode === 'private' && !senderIsOwner) {
+    if (!isGroup && command !== 'menu' && command !== 'help') {
+      await reply('Tanza-MD ipo kwenye *PRIVATE MODE*. Mmiliki wa bot pekee ndiye anayeweza kutumia amri sasa hivi.');
+    }
+    return;
+  }
+
+  // Enforce banned user restriction
+  const userRecord = await getUser(sender);
+  if (userRecord.banned && !senderIsOwner) {
+    await reply(
+      `Akaunti yako imefungiwa kutumia Tanza-MD.\nSababu: ${userRecord.banReason || 'Kuvunja sheria za group'}.\nTuma *samahani* kuomba msamaha.`
+    );
+    return;
+  }
+
+  const requireOwner = async () => {
+    if (!senderIsOwner) {
+      await reply('Amri hii ni ya *Mmiliki wa Bot (Owner)* pekee.');
+      return false;
+    }
+    return true;
+  };
+
+  const requireGroupAdminAndBotAdmin = async () => {
+    if (!isGroup) {
+      await reply('Amri hii inafanya kazi kwenye vikundi (groups) tu.');
+      return false;
+    }
+    if (!senderIsOwner && !(await isGroupAdmin(sock, from, sender))) {
+      await reply('Wewe si admin wa group hili.');
+      return false;
+    }
+    if (!(await isGroupAdmin(sock, from, getBotJid(sock)))) {
+      await reply('Tanza-MD lazima awe admin kwanza.');
+      return false;
+    }
+    return true;
+  };
+
+  switch (command) {
+    case 'menu':
+    case 'help': {
+      const menuText = buildMenuText(globalSettings, prefix);
+      const imageBuffer = getMenuImagePayload();
+      if (imageBuffer) {
+        await sock.sendMessage(
+          from,
+          { image: imageBuffer, caption: menuText },
+          { quoted: m }
+        );
+      } else {
+        await reply(menuText);
+      }
+      break;
+    }
+
+    case 'ping': {
+      const t0 = Date.now();
+      await reply(`Tanza-MD ipo LIVE (${Date.now() - t0} ms)\nMode: ${globalSettings.mode.toUpperCase()}`);
+      break;
+    }
+
+    case 'botstatus': {
+      const uptimeMin = Math.floor(process.uptime() / 60);
+      const statusText = [
+        `*TANZA-MD STATUS*`,
+        `Hali: ${sock.user ? 'Imeunganishwa (LIVE)' : 'Haijaunganishwa'}`,
+        `Jina: ${sock.user?.name || config.botName}`,
+        `Namba: ${getBareNumber(sock.user?.id || '') || 'N/A'}`,
+        `Mode: ${globalSettings.mode.toUpperCase()}`,
+        `Anti-Kick: ${globalSettings.antiKickEnabled ? 'ON' : 'OFF'}`,
+        `Auto-Rejoin: ${globalSettings.autoRejoinEnabled ? 'ON' : 'OFF'}`,
+        `Tanza-AI PM: ${globalSettings.autoAiPrivate ? 'ON' : 'OFF'}`,
+        `Uptime: ${uptimeMin} min`,
+      ].join('\n');
+      await reply(statusText);
+      break;
+    }
+
+    // --- Owner Mode & Governance ---
+    case 'public':
+      if (!(await requireOwner())) return;
+      await updateSetting('global', { mode: 'public' });
+      await reply('Tanza-MD sasa ipo kwenye *PUBLIC MODE*. Watu wote wanaweza kutumia amri.');
+      break;
+
+    case 'private':
+      if (!(await requireOwner())) return;
+      await updateSetting('global', { mode: 'private' });
+      await reply('Tanza-MD sasa ipo kwenye *PRIVATE MODE*. Mmiliki pekee ndiye anayeweza kutumia amri.');
+      break;
+
+    case 'setowner': {
+      if (!(await requireOwner())) return;
+      const newOwner = config.normalizePhone(args[0] || '');
+      if (!newOwner || newOwner.length < 9) {
+        return reply(`Tumia: ${prefix}setowner 255712345678`);
+      }
+      await updateSetting('global', { ownerNumber: newOwner });
+      await reply(`Namba ya mmiliki imebadilishwa kuwa: *${newOwner}*`);
+      break;
+    }
+
+    case 'antiguard':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on') {
+        await updateSetting('global', {
+          antiKickEnabled: true,
+          antiRogueAdminEnabled: true,
+          allowOwnerBypassProtection: false,
+        });
+        await reply('Anti-Kick & Anti-Rogue Admin Lockdown IMEWASHWA.');
+      } else if (args[0] === 'off') {
+        await updateSetting('global', {
+          antiKickEnabled: false,
+          allowOwnerBypassProtection: true,
+        });
+        await reply('Anti-Kick IMEZIMWA kwa muda na mmiliki.');
+      } else {
+        await reply(`Tumia: ${prefix}antiguard on|off`);
+      }
+      break;
+
+    case 'autorejoin':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on') {
+        await updateSetting('global', { autoRejoinEnabled: true });
+        await reply('Auto-Rejoin IMEWASHWA.');
+      } else if (args[0] === 'off') {
+        await updateSetting('global', { autoRejoinEnabled: false });
+        await reply('Auto-Rejoin IMEZIMWA.');
+      } else {
+        await reply(`Tumia: ${prefix}autorejoin on|off`);
+      }
+      break;
+
+    case 'aigroup':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on') {
+        await updateSetting('global', { autoAiGroup: true });
+        await reply('Tanza-AI kwenye group IMEWASHWA.');
+      } else if (args[0] === 'off') {
+        await updateSetting('global', { autoAiGroup: false });
+        await reply('Tanza-AI kwenye group IMEZIMWA (itafanya kazi private pekee).');
+      } else {
+        await reply(`Tumia: ${prefix}aigroup on|off`);
+      }
+      break;
+
+    case 'lockdown':
+      if (!(await requireOwner())) return;
+      if (!isGroup) return reply('Tumia amri hii ndani ya group.');
+      if (args[0] === 'off') {
+        liftGroupLockdown(sock, from);
+        await reply('Lockdown ya group hili imeondolewa na group limefunguliwa.');
+      } else {
+        await reply(`Tumia: ${prefix}lockdown off`);
+      }
+      break;
+
+    case 'ban': {
+      if (!(await requireOwner())) return;
+      const mentioned = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+      const targetJid = mentioned || toJid(args[0]);
+      if (!targetJid) return reply(`Tumia: ${prefix}ban @user sababu`);
+      const reason = args.slice(mentioned ? 0 : 1).join(' ') || 'Kuvunja sheria za group';
+      await updateUser(targetJid, { banned: true, banReason: reason, bannedAt: new Date() });
+      if (isGroup && (await isGroupAdmin(sock, from, getBotJid(sock)))) {
+        try {
+          await sock.groupParticipantsUpdate(from, [targetJid], 'remove');
+        } catch {}
+      }
+      await reply(`Akaunti ya @${getBareNumber(targetJid)} imefungiwa.\nSababu: ${reason}`);
+      break;
+    }
+
+    case 'unban': {
+      if (!(await requireOwner())) return;
+      const mentioned = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+      const targetJid = mentioned || toJid(args[0]);
+      if (!targetJid) return reply(`Tumia: ${prefix}unban 255712345678`);
+      await updateUser(targetJid, { banned: false, warnings: 0, banReason: '', bannedAt: null, apologyPending: false });
+      await reply(`Akaunti ya ${getBareNumber(targetJid)} imefunguliwa.`);
+      break;
+    }
+
+    case 'approve': {
+      if (!(await requireOwner())) return;
+      const mentioned = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+      const target = mentioned || args[0];
+      if (!target) return reply(`Tumia: ${prefix}approve @user au ${prefix}approve 255712345678`);
+      const result = await approveAndRestoreAdmin(sock, isGroup ? from : null, target);
+      if (!result.ok) return reply(result.error);
+      await reply(
+        `Msamaha umeidhinishwa kwa ${result.phone}.` +
+          (result.promotedOnWhatsApp ? ' Amerudishwa kuwa admin.' : ' Akaunti imefunguliwa.')
+      );
+      break;
+    }
+
+    case 'banned': {
+      if (!(await requireOwner())) return;
+      const banned = listBannedUsers();
+      if (!banned.length) return reply('Hakuna user aliyefungiwa sasa hivi.');
+      const lines = banned.map((u, i) => `${i + 1}. ${u.phone} — ${u.banReason}`);
+      await reply(`*Akaunti Zilizofungiwa (${banned.length})*\n\n${lines.join('\n')}`);
+      break;
+    }
+
+    case 'apologies': {
+      if (!(await requireOwner())) return;
+      const pending = [];
+      for (const guard of listGroupGuards()) {
+        for (const a of guard.suspendedAdmins) {
+          if (!a.restored && a.apologized) {
+            pending.push(`${a.phone} (${guard.subject}): "${a.apologyText}"`);
+          }
+        }
+      }
+      if (!pending.length) return reply('Hakuna maombi ya msamaha yanayosubiri.');
+      await reply(`*Maombi ya Msamaha*\n\n${pending.join('\n\n')}`);
+      break;
+    }
+
+    // --- Tanza-AI Commands ---
+    case 'ai':
+    case 'tanza': {
+      if (!args.length) return reply(`Tumia: ${prefix}ai swali lako`);
+      await reply('Tanza-AI inafikiria...');
+      const res = await askTextAI(args.join(' '));
+      if (!res.ok) return reply(`Hitilafu ya Tanza-AI: ${res.error}`);
+      const answer = res.data?.response || JSON.stringify(res.data);
+      const coins = res.data?.billing?.coins_remaining;
+      await reply(answer + (typeof coins === 'number' ? `\n\n_Coins zilizobaki: ${coins}_` : ''));
+      break;
+    }
+
+    case 'powerful': {
+      if (!args.length) return reply(`Tumia: ${prefix}powerful swali lako la kina`);
+      await reply('Tanza-AI Powerful inachambua...');
+      const res = await askPowerfulAI(args.join(' '));
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      await reply(res.data?.response || JSON.stringify(res.data));
+      break;
+    }
+
+    case 'voice': {
+      if (!args.length) return reply(`Tumia: ${prefix}voice maandishi ya kubadili kuwa sauti`);
+      await reply('Inatengeneza sauti...');
+      const res = await textToVoice(args.join(' '), 'sw-TZ', 'Kore');
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      const b64 = res.data?.audio_base64;
+      if (!b64) return reply('Hakuna audio iliyorudishwa na Tanza-AI.');
+      const audioBuffer = Buffer.from(b64, 'base64');
+      await sock.sendMessage(
+        from,
+        { audio: audioBuffer, mimetype: res.data?.mime_type || 'audio/wav', ptt: false },
+        { quoted: m }
+      );
+      break;
+    }
+
+    case 'translate': {
+      const targetLang = args[0];
+      const textToTranslate = args.slice(1).join(' ');
+      if (!targetLang || !textToTranslate) {
+        return reply(`Tumia: ${prefix}translate en Habari yako Tanzania`);
+      }
+      const res = await translateText(textToTranslate, targetLang, 'auto');
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      await reply(res.data?.translated_text || JSON.stringify(res.data));
+      break;
+    }
+
+    case 'code': {
+      const lang = args[0] || 'typescript';
+      const prompt = args.slice(1).join(' ');
+      if (!prompt) return reply(`Tumia: ${prefix}code typescript function ya kuhesabu kodi`);
+      const res = await generateCode(prompt, lang);
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      await reply(
+        `*Code (${res.data?.language || lang})*\n\`\`\`${lang}\n${res.data?.code || ''}\n\`\`\`\n${res.data?.explanation || ''}`
+      );
+      break;
+    }
+
+    case 'image': {
+      if (!args.length) return reply(`Tumia: ${prefix}image Kilimanjaro at sunrise`);
+      const res = await generateVectorImage(args.join(' '));
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      await reply(
+        `*Tanza-AI Vector Blueprint*\n${res.data?.refined_prompt || ''}\n\nMode: ${res.data?.mode || 'vector_blueprint'}`
+      );
+      break;
+    }
+
+    case 'shield': {
+      if (!(await requireOwner())) return;
+      if (!args.length) return reply(`Tumia: ${prefix}shield payload au code snippet`);
+      const res = await runShieldScan({
+        payload: args.join(' '),
+        target_url: from,
+        client_ip: '0.0.0.0',
+        auto_block: false,
+      });
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      const d = res.data;
+      await reply(
+        `*Tanza-AI Shield*\n` +
+          `Threat: ${d.threat_detected ? 'YES' : 'NO'}\n` +
+          `Severity: ${d.severity || 'low'}\n` +
+          `Risk Score: ${d.risk_score ?? 0}/100\n` +
+          `Summary: ${d.summary || 'Scan complete'}`
+      );
+      break;
+    }
+
+    case 'shieldlog': {
+      if (!(await requireOwner())) return;
+      const res = await getShieldTerminal();
+      if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      const lines = (res.data?.terminal_lines || []).slice(0, 8);
+      await reply(
+        `*Tanza-AI Shield Terminal*\nBlocked IPs: ${res.data?.stats?.blocked_ips ?? 0}\n\n` +
+          (lines.length ? lines.join('\n') : 'Hakuna matukio ya hatari.')
+      );
+      break;
+    }
+
+    // --- Group Management ---
+    case 'kick': {
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      const mentioned = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+      const userToKick = mentioned || toJid(args[0]);
+      if (!userToKick) return reply('Tag au weka namba ya kumtoa.');
+      if (isOwner(userToKick, sock, globalSettings)) return reply('Siwezi kumtoa mmiliki wa bot.');
+      await sock.groupParticipantsUpdate(from, [userToKick], 'remove');
+      await reply('Tayari ameshondolewa.');
+      break;
+    }
+
+    case 'add': {
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      const userToAdd = toJid(args[0]);
+      if (!userToAdd) return reply('Weka namba ya kuongeza.');
+      await sock.groupParticipantsUpdate(from, [userToAdd], 'add');
+      await reply('Tayari ameongezwa.');
+      break;
+    }
+
+    case 'promote': {
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      const userToPromote = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || toJid(args[0]);
+      if (!userToPromote) return reply('Tag mtu wa kumfanya admin.');
+      await sock.groupParticipantsUpdate(from, [userToPromote], 'promote');
+      await reply('Amepandishwa kuwa admin.');
+      break;
+    }
+
+    case 'demote': {
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      const userToDemote = m.message.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || toJid(args[0]);
+      if (!userToDemote) return reply('Tag admin wa kumshusha.');
+      if (isOwner(userToDemote, sock, globalSettings)) return reply('Siwezi kumshusha mmiliki wa bot.');
+      await sock.groupParticipantsUpdate(from, [userToDemote], 'demote');
+      await reply('Ameshushwa kutoka uadmin.');
+      break;
+    }
+
+    case 'open':
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      await sock.groupSettingUpdate(from, 'not_announcement');
+      await reply('Group limefunguliwa kwa wanachama wote.');
+      break;
+
+    case 'close':
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      await sock.groupSettingUpdate(from, 'announcement');
+      await reply('Group limefungwa kwa admins tu.');
+      break;
+
+    case 'groupname':
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      if (!args.length) return reply('Weka jina jipya.');
+      await sock.groupUpdateSubject(from, args.join(' '));
+      await reply('Jina la group limebadilishwa.');
+      break;
+
+    case 'groupdesc':
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      if (!args.length) return reply('Weka maelezo mapya.');
+      await sock.groupUpdateDescription(from, args.join(' '));
+      await reply('Maelezo ya group yamebadilishwa.');
+      break;
+
+    case 'tagall': {
+      if (!isGroup) return reply('Amri hii inafanya kazi kwenye group tu.');
+      if (!senderIsOwner && !(await isGroupAdmin(sock, from, sender))) return reply('Wewe si admin.');
+      const metadata = await sock.groupMetadata(from);
+      const participants = metadata.participants.map((p) => p.id);
+      const msg = args.length ? args.join(' ') : 'Taarifa kwa wanachama wote';
+      await sock.sendMessage(from, { text: msg, mentions: participants });
+      break;
+    }
+
+    case 'groupinfo': {
+      if (!isGroup) return reply('Amri hii inafanya kazi kwenye group tu.');
+      const meta = await sock.groupMetadata(from);
+      const info =
+        `*JINA:* ${meta.subject}\n` +
+        `*ADMINS:* ${meta.participants.filter((p) => p.admin).length}\n` +
+        `*WASHIRIKI:* ${meta.participants.length}\n` +
+        `*MAELEZO:* ${meta.desc || 'Hakuna'}`;
+      await reply(info);
+      break;
+    }
+
+    case 'link': {
+      if (!isGroup) return reply('Amri hii inafanya kazi kwenye group tu.');
+      if (!(await isGroupAdmin(sock, from, getBotJid(sock)))) return reply('Tanza-MD lazima awe admin.');
+      const code = await sock.groupInviteCode(from);
+      await reply(`https://chat.whatsapp.com/${code}`);
+      break;
+    }
+
+    case 'resetlink':
+      if (!(await requireGroupAdminAndBotAdmin())) return;
+      await sock.groupRevokeInvite(from);
+      await reply('Link ya group imebadilishwa.');
+      break;
+
+    // --- Settings ---
+    case 'react':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on' || args[0] === 'off') {
+        await updateSetting(from, { react: args[0] === 'on' });
+        await reply(`Auto-React ${args[0] === 'on' ? 'imewashwa' : 'imezimwa'}.`);
+      } else {
+        await reply(`Tumia: ${prefix}react on|off`);
+      }
+      break;
+
+    case 'statusview':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on' || args[0] === 'off') {
+        await updateSetting('global', { statusview: args[0] === 'on' });
+        await reply(`Status Auto-View ${args[0] === 'on' ? 'imewashwa' : 'imezimwa'}.`);
+      } else {
+        await reply(`Tumia: ${prefix}statusview on|off`);
+      }
+      break;
+
+    case 'statuscomment':
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on' || args[0] === 'off') {
+        await updateSetting('global', { statuscomment: args[0] === 'on' });
+        await reply(`Status Auto-Comment ${args[0] === 'on' ? 'imewashwa' : 'imezimwa'}.`);
+      } else {
+        await reply(`Tumia: ${prefix}statuscomment on|off`);
+      }
+      break;
+
+    case 'setstatusreply':
+      if (!(await requireOwner())) return;
+      if (!args.length) return reply('Weka ujumbe wa reply.');
+      await updateSetting('global', { statusreply: args.join(' ') });
+      await reply('Ujumbe wa status reply umehifadhiwa.');
+      break;
+
+    // --- Media Downloaders ---
+    case 'play':
+    case 'song': {
+      if (!args.length) return reply(`Tumia: ${prefix}play jina la wimbo`);
+      try {
+        await reply('Inatafuta wimbo...');
+        const search = await yts(args.join(' '));
+        const video = search.videos[0];
+        if (!video) return reply('Wimbo haukupatikana.');
+
+        await reply(`Inapakua: *${video.title}* (${video.timestamp})`);
+        const stream = ytdl(video.url, { filter: 'audioonly', quality: 'lowestaudio' });
+        const filePath = path.join(os.tmpdir(), `tanza-md-${Date.now()}.mp3`);
+        const writeStream = fs.createWriteStream(filePath);
+
+        stream.on('error', async (err) => {
+          writeStream.destroy();
+          try { fs.unlinkSync(filePath); } catch {}
+          await reply('Hitilafu wakati wa kupakua: ' + err.message);
+        });
+
+        stream.pipe(writeStream);
+        writeStream.on('finish', async () => {
+          try {
+            const buffer = fs.readFileSync(filePath);
+            await sock.sendMessage(
+              from,
+              { audio: buffer, mimetype: 'audio/mp4', ptt: false },
+              { quoted: m }
+            );
+          } finally {
+            try { fs.unlinkSync(filePath); } catch {}
+          }
+        });
+      } catch (err) {
+        await reply('Hitilafu: ' + err.message);
+      }
+      break;
+    }
+
+    case 'tiktok':
+    case 'tt': {
+      if (!args[0]) return reply(`Tumia: ${prefix}tiktok https://vm.tiktok.com/...`);
+      try {
+        await reply('Inapakua video...');
+        const data = await Tiktok(args[0]);
+        if (data.status !== 'success') return reply('Imeshindwa kupata video. Hakikisha link ni public.');
+        await sock.sendMessage(
+          from,
+          {
+            video: { url: data.result.nowatermark || data.result.watermark },
+            caption: `${data.result.description || 'TikTok Video'}\n${data.result.author?.nickname || ''}`,
+          },
+          { quoted: m }
+        );
+      } catch (err) {
+        await reply('Hitilafu: ' + err.message);
+      }
+      break;
+    }
+
+    case 'walink': {
+      if (!args[0]) return reply(`Tumia: ${prefix}walink 255712345678 Ujumbe wako`);
+      try {
+        const phone = config.normalizePhone(args[0]);
+        const msg = args.slice(1).join(' ') || 'Habari!';
+        if (!whatsapp.isValidPhoneNumber(phone)) {
+          return reply('Namba sio sahihi. Tumia format: 255712345678');
+        }
+        await reply(whatsapp.generateLink(phone, msg));
+      } catch (err) {
+        await reply('Kosa: ' + err.message);
+      }
+      break;
+    }
+
+    case 'qrcode': {
+      const targetUrl = globalSettings.deployedUrl || 'https://your-tanza-md-url.vercel.app';
+      await reply(`Fungua dashboard ya Tanza-MD kupata QR code au Pairing Code:\n${targetUrl}`);
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+module.exports = { handleCommand, buildMenuText, getMenuImagePayload };

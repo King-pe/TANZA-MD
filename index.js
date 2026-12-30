@@ -1,288 +1,804 @@
 require('dotenv').config();
 const express = require('express');
-const { default: makeWASocket,
-		DisconnectReason,
-		useMultiFileAuthState,
-		Browsers } = require('@whiskeysockets/baileys');
 const fs = require('fs');
 const path = require('path');
 const qrcode = require('qrcode');
 const pino = require('pino');
+const {
+  default: makeWASocket,
+  DisconnectReason,
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+} = require('@whiskeysockets/baileys');
+
+const config = require('./config');
 const { handleCommand } = require('./handlers');
-const { getSetting } = require('./database/db');
+const {
+  connectDB,
+  isMongoReady,
+  getSetting,
+  updateSetting,
+  getUser,
+  updateUser,
+  listBannedUsers,
+  listGroupGuards,
+  getTanzaApiKeyStatus,
+  setSessionTanzaApiKey,
+  getAiHistory,
+} = require('./database/db');
+const {
+  getBareNumber,
+  toJid,
+  isOwner,
+  cacheGroupInvite,
+  checkMessageViolation,
+  handleRuleViolation,
+  handleGroupDefenseUpdate,
+  handleApologyMessage,
+  approveAndRestoreAdmin,
+  liftGroupLockdown,
+} = require('./lib/protection');
+const {
+  ENDPOINTS: TANZA_AI_ENDPOINTS,
+  callTanzaEndpoint,
+  chatCompletions,
+} = require('./lib/tanza-ai');
+const {
+  startPinger,
+  reschedulePinger,
+  runKeepAliveCycle,
+  addPingTarget,
+  removePingTarget,
+  getPingerStatus,
+} = require('./lib/pinger');
+const {
+  getAuthState,
+  claimInitialPasscode,
+  verifyOwnerPasscode,
+  createSessionToken,
+  verifySession,
+  revokeSession,
+  requireOwnerAuth,
+  validateExternalUrl,
+  sanitizeText,
+} = require('./lib/security');
 
-// where baileys will keep its multi-file auth state directory
-const SESSION_PATH = path.join(process.cwd(), 'auth_info_baileys');
+const SESSION_PATH = path.resolve(process.cwd(), process.env.SESSION_FILE || 'auth_info_baileys');
+const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
 
-// GLOBAL variables - accessible to all functions and endpoints
+// Global WhatsApp socket state
 let client = null;
 let currentQr = null;
+let currentQrDataUrl = null;
 let isConnected = false;
 let connectionStatus = 'starting';
 let lastError = '';
+let lastPairingCode = '';
+let lastPairingPhone = '';
+let reconnectTimer = null;
 
-async function start() {
-	currentQr = null; // Reset QR on start
-	connectionStatus = 'starting';
-	lastError = '';
-	console.log('starting WhatsApp client, session path:', SESSION_PATH);
-	try {
-		const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
+// Rolling private chat memory per JID for Tanza-AI
+const pmChatMemory = new Map();
 
-		client = makeWASocket({
-			logger: pino({ level: 'silent' }),
-			auth: state,
-			printQRInTerminal: true,
-			browser: ["Ubuntu", "Chrome", "20.0.04"], // Hii ni sawa kwa Render
-			syncFullHistory: false,
-			keepAliveIntervalMs: 30000, // Husaidia connection isipotee hovyo
-			connectTimeoutMs: 60000,
-		});
-
-		client.ev.on('connection.update', update => {
-		// log the full update for debugging environments where no events arrive
-		// console.log('connection.update', JSON.stringify(update)); // Commented out to reduce log spam
-		const { connection, qr, lastDisconnect } = update;
-
-			if (connection) connectionStatus = connection;
-			if (qr) {
-				currentQr = qr;
-				console.log('📱 New QR Code generated');
-			}
-
-			if (connection === 'open') {
-				currentQr = null;
-				isConnected = true;
-				console.log('✅ WhatsApp connection established');
-			}
-
-			if (connection === 'close') {
-				isConnected = false;
-				const reason = lastDisconnect?.error?.output?.statusCode;
-				console.log('❌ Connection closed:', reason);
-				lastError = `Connection closed: ${reason || 'Unknown'}`;
-
-				if (reason === DisconnectReason.loggedOut || reason === 405 || reason === 403 || reason === 401) {
-					console.log('⚠️ Session invalid (Logged out/405/403). Deleting session and waiting 15s...');
-					try { fs.rmSync(SESSION_PATH, { recursive: true, force: true }); } catch (e) {}
-					
-					// Subiri sekunde 15 kabla ya kuanza tena ili kuzuia ban ya Render
-					setTimeout(() => start().catch(console.error), 15000);
-				} else {
-					console.log('🔄 Connection closed, reconnecting in 5s...');
-					setTimeout(() => start().catch(console.error), 5000);
-				}
-			}
-		});
-
-		client.ev.on('creds.update', saveCreds);
-
-		// Listen for new messages
-		client.ev.on('messages.upsert', async chatUpdate => {
-			try {
-				const m = chatUpdate.messages[0];
-				if (!m.message || m.key.fromMe) return;
-
-				// Handle Status Updates (Auto View & Auto Reply)
-				if (m.key.remoteJid === 'status@broadcast') {
-					const settings = await getSetting('global');
-					if (settings.statusview) {
-						await client.readMessages([m.key]);
-					}
-					if (settings.statuscomment) {
-						await client.sendMessage(m.key.participant, { 
-							text: settings.statusreply || '👋' 
-						}, { quoted: m });
-					}
-					return;
-				}
-
-				const body = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || '';
-				if (body.startsWith('.')) {
-					await handleCommand(client, m, body, '.');
-				} else if (!m.key.remoteJid.endsWith('@g.us') && !m.key.remoteJid.includes('status@broadcast')) {
-					// Auto Reply for Inbox (PM) - Hii itajibu inbox tu
-					await client.sendMessage(m.key.remoteJid, { 
-						text: '🤖 *Auto Reply*\n\nAsante kwa ujumbe wako! Hii ni bot. Tafadhali tumia commands au subiri mwenye namba aje.' 
-					}, { quoted: m });
-				}
-			} catch (err) {
-				console.error('Error handling message:', err);
-			}
-		});
-
-		// Listen for group participants update (Goodbye Message)
-		client.ev.on('group-participants.update', async (update) => {
-			try {
-				const { id, participants, action } = update;
-				
-				if (action === 'add' || action === 'remove') {
-					let groupName = 'Group';
-					let memberCount = '0';
-					try {
-						const metadata = await client.groupMetadata(id);
-						groupName = metadata.subject;
-						memberCount = metadata.participants.length;
-					} catch (e) {}
-
-					for (const participant of participants) {
-						let ppUrl;
-						try {
-							ppUrl = await client.profilePictureUrl(participant, 'image');
-						} catch {
-							ppUrl = 'https://i.imgur.com/HeIi0w0.png'; // Picha ya default kama hana DP
-						}
-
-						const userName = participant.split('@')[0];
-						let messageContent = {};
-
-						if (action === 'add') {
-							// Welcome Card API - Inatengeneza picha yenye jina
-							const welcomeUrl = `https://api.popcat.xyz/welcomecard?background=https://telegra.ph/file/e29742004966086e3ec2a.jpg&text1=${encodeURIComponent(userName)}&text2=Welcome+to+${encodeURIComponent(groupName)}&text3=Member+${memberCount}&avatar=${encodeURIComponent(ppUrl)}`;
-							messageContent = { image: { url: welcomeUrl }, caption: `Karibu @${userName} kwenye *${groupName}*! 🥳\n\nTunafurahi kukuona.`, mentions: [participant] };
-						} else {
-							messageContent = { image: { url: ppUrl }, caption: `Kwaheri @${userName} 👋. Tutaonana baadaye!`, mentions: [participant] };
-						}
-
-						await client.sendMessage(id, messageContent);
-					}
-				}
-			} catch (err) {
-				console.error('Error in group-participants.update:', err);
-			}
-		});
-	} catch (err) {
-		console.error('error during start():', err);
-		throw err;
-	}
+function appendPmHistory(jid, role, content) {
+  const history = pmChatMemory.get(jid) || [];
+  history.push({ role, content });
+  if (history.length > 10) {
+    history.splice(0, history.length - 10);
+  }
+  pmChatMemory.set(jid, history);
+  return history;
 }
 
-// kick off the WhatsApp socket when the process starts
-start().catch(err => {
-	console.error('failed to start WhatsApp client', err);
-});
+function getMessageText(m) {
+  return (
+    m.message?.conversation ||
+    m.message?.extendedTextMessage?.text ||
+    m.message?.imageMessage?.caption ||
+    m.message?.videoMessage?.caption ||
+    ''
+  );
+}
 
+async function startWhatsApp() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  currentQr = null;
+  currentQrDataUrl = null;
+  connectionStatus = 'starting';
+  lastError = '';
+
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
+    let version = undefined;
+    try {
+      const latest = await fetchLatestBaileysVersion();
+      version = latest.version;
+    } catch {
+      // Fallback to bundled Baileys version when offline
+    }
+
+    client = makeWASocket({
+      version,
+      logger: pino({ level: 'silent' }),
+      auth: state,
+      printQRInTerminal: false,
+      browser: ['Tanza-MD', 'Chrome', '120.0.0'],
+      syncFullHistory: false,
+      keepAliveIntervalMs: 30000,
+      connectTimeoutMs: 60000,
+    });
+
+    client.ev.on('connection.update', async (update) => {
+      const { connection, qr, lastDisconnect } = update;
+      if (connection) connectionStatus = connection;
+
+      if (qr) {
+        currentQr = qr;
+        try {
+          currentQrDataUrl = await qrcode.toDataURL(qr, { width: 320, margin: 2 });
+        } catch {
+          currentQrDataUrl = null;
+        }
+      }
+
+      if (connection === 'open') {
+        currentQr = null;
+        currentQrDataUrl = null;
+        isConnected = true;
+        lastPairingCode = '';
+        console.log('✅ Tanza-MD WhatsApp connected');
+        // Cache invite codes for all joined groups so auto-rejoin is ready
+        try {
+          const groups = await client.groupFetchAllParticipating();
+          for (const groupJid of Object.keys(groups || {})) {
+            await cacheGroupInvite(client, groupJid);
+          }
+        } catch {}
+      }
+
+      if (connection === 'close') {
+        isConnected = false;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        lastError = `Disconnected (${statusCode || 'unknown'})`;
+        const loggedOut =
+          statusCode === DisconnectReason.loggedOut ||
+          statusCode === 401 ||
+          statusCode === 403 ||
+          statusCode === 405;
+
+        if (loggedOut) {
+          console.log('⚠️ WhatsApp session cleared after logout/error:', statusCode);
+          try {
+            fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+          } catch {}
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 12000);
+        } else {
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 6000);
+        }
+      }
+    });
+
+    client.ev.on('creds.update', saveCreds);
+
+    client.ev.on('messages.upsert', async (chatUpdate) => {
+      try {
+        const m = chatUpdate.messages?.[0];
+        if (!m?.message || m.key.fromMe) return;
+
+        const remoteJid = m.key.remoteJid;
+        if (!remoteJid) return;
+
+        const globalSettings = await getSetting('global');
+
+        // Status auto-view / auto-reply
+        if (remoteJid === 'status@broadcast') {
+          if (globalSettings.statusview) {
+            await client.readMessages([m.key]);
+          }
+          if (globalSettings.statuscomment && m.key.participant) {
+            await client.sendMessage(
+              m.key.participant,
+              { text: globalSettings.statusreply || 'Tanza-MD: Status nzuri!' },
+              { quoted: m }
+            );
+          }
+          return;
+        }
+
+        const isGroup = remoteJid.endsWith('@g.us');
+        const sender = m.key.participant || remoteJid;
+        const body = getMessageText(m);
+        const prefix = globalSettings.prefix || config.prefix || '.';
+        const senderIsOwner = isOwner(sender, client, globalSettings);
+
+        // Auto-react when enabled
+        const chatSettings = isGroup ? await getSetting(remoteJid) : globalSettings;
+        if (chatSettings.react && body) {
+          client.sendMessage(remoteJid, { react: { text: '✅', key: m.key } }).catch(() => {});
+        }
+
+        // Check apology messages from suspended admins or banned users
+        if (body && !senderIsOwner) {
+          await handleApologyMessage(client, sender, body);
+        }
+
+        // Group rule moderation (blocks prohibited content / unauthorized links)
+        if (isGroup && !senderIsOwner && body && !body.startsWith(prefix)) {
+          const violation = checkMessageViolation(body, globalSettings, chatSettings);
+          if (violation.violated) {
+            await handleRuleViolation(client, m, remoteJid, sender, violation);
+            return;
+          }
+        }
+
+        // Command handling
+        if (body.startsWith(prefix)) {
+          await handleCommand(client, m, body, prefix);
+          return;
+        }
+
+        // Private chat auto-reply powered by Tanza-AI
+        const isPrivate = !isGroup && !remoteJid.includes('status@broadcast');
+        if (isPrivate && body && globalSettings.autoAiPrivate) {
+          const user = await getUser(sender);
+          if (user.banned && !senderIsOwner) {
+            return;
+          }
+          // In private bot mode, still allow Tanza-AI only if owner OR configured public
+          if (globalSettings.mode === 'private' && !senderIsOwner) {
+            return;
+          }
+
+          const apiKeyState = getTanzaApiKeyStatus();
+          if (!apiKeyState.configured) {
+            await client.sendMessage(
+              remoteJid,
+              {
+                text: `Habari! Mimi ni *Tanza-MD*. Tanza-AI API key haijawekwa bado. Tafadhali mmiliki aweke *TANZA_AI_API_KEY* kwenye dashboard au tumia amri *${prefix}menu*.`,
+              },
+              { quoted: m }
+            );
+            return;
+          }
+
+          appendPmHistory(remoteJid, 'user', body.slice(0, 1200));
+          const history = pmChatMemory.get(remoteJid) || [];
+          const messages = [
+            {
+              role: 'system',
+              content:
+                'You are Tanza-MD, a helpful, concise, respectful Swahili and English WhatsApp AI assistant powered by Tanza-AI.',
+            },
+            ...history,
+          ];
+
+          const aiResult = await chatCompletions(messages, config.tanzaAi.defaultModel);
+          if (aiResult.ok) {
+            const replyText =
+              aiResult.data?.choices?.[0]?.message?.content ||
+              aiResult.data?.response ||
+              'Samahani, sijapata jibu sahihi sasa hivi.';
+            appendPmHistory(remoteJid, 'assistant', replyText);
+            await client.sendMessage(remoteJid, { text: replyText }, { quoted: m });
+          } else {
+            await client.sendMessage(
+              remoteJid,
+              { text: `Tanza-AI haiwezi kujibu sasa hivi: ${aiResult.error}` },
+              { quoted: m }
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Error handling WhatsApp message:', err.message);
+      }
+    });
+
+    client.ev.on('group-participants.update', async (update) => {
+      try {
+        // Trigger anti-kick, auto-rejoin, and rogue admin lockdown if needed
+        await handleGroupDefenseUpdate(client, update);
+
+        const { id, participants = [], action } = update;
+        const botNum = getBareNumber(client?.user?.id || '');
+
+        if (action === 'add' || action === 'remove') {
+          let groupName = 'Group';
+          try {
+            const metadata = await client.groupMetadata(id);
+            groupName = metadata.subject || groupName;
+          } catch {}
+
+          for (const participant of participants) {
+            if (getBareNumber(participant) === botNum) continue;
+            const userNum = getBareNumber(participant);
+            const caption =
+              action === 'add'
+                ? `Karibu @${userNum} kwenye *${groupName}*. Fuata sheria za group na tumia *.menu* kuona huduma.`
+                : `Kwaheri @${userNum}. Tutaonana baadaye.`;
+            try {
+              await client.sendMessage(id, { text: caption, mentions: [participant] });
+            } catch {}
+          }
+        }
+      } catch (err) {
+        console.error('Error in group-participants.update:', err.message);
+      }
+    });
+  } catch (err) {
+    connectionStatus = 'error';
+    lastError = err.message;
+    console.error('Failed to start Tanza-MD WhatsApp client:', err.message);
+  }
+}
+
+// Express setup
 const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '2mb' }));
 
-app.get('/qr', async (req, res) => {
-	res.setHeader('Content-Type', 'text/html');
-
-	if (currentQr) {
-		try {
-			const url = await qrcode.toDataURL(currentQr);
-			res.send(`
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Peter-MD QR Code</title>
-            <style>
-                body { font-family: Arial; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; background: #f0f0f0; }
-                .container { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
-                h1 { color: #333; margin-bottom: 20px; }
-                img { width: 300px; height: 300px; margin: 20px 0; }
-                .status { color: #666; font-size: 14px; margin-top: 10px; }
-                .code { background: #f9f9f9; padding: 10px; border-radius: 5px; font-family: monospace; margin: 10px 0; word-break: break-all; }
-            </style>
-        </head>
-        <body>
-            <div class="container">
-                <h1>📱 Peter-MD WhatsApp Bot</h1>
-                <h2>Scan QR Code to Connect</h2>
-                <img src="${url}" alt="QR Code"/>
-                <div class="status">
-                    <p>⏱️ Refresh every 60 seconds</p>
-                    <p id="timer">Refreshing...</p>
-                </div>
-                <div class="code">${currentQr}</div>
-            </div>
-            <script>
-                let countdown = 60;
-                setInterval(() => {
-                    countdown--;
-                    document.getElementById('timer').textContent = 'Refreshing in ' + countdown + 's';
-                    if (countdown <= 0) location.reload();
-                }, 1000);
-            </script>
-        </body>
-        </html>
-			`);
-			return;
-		} catch (err) {
-			// Fallback if image generation fails
-		}
-	}
-
-	if (isConnected || (client && client.user)) {
-		return res.send(`
-			<html>
-				<head><title>Peter-MD Connected</title></head>
-				<body style="font-family:sans-serif;text-align:center;padding:50px;">
-					<h1>✅ Bot is Connected</h1>
-					<p>Peter-MD is active and running.</p>
-					<a href="/logout" style="color:red;">Logout</a>
-				</body>
-			</html>
-		`);
-	}
-
-	res.send(`
-		<html>
-			<head>
-				<title>Peter-MD Status</title>
-				<meta http-equiv="refresh" content="5">
-				<style>body{font-family:sans-serif;text-align:center;padding:50px;}</style>
-			</head>
-			<body>
-				<h2>QR Code Loading...</h2>
-				<p>Current Status: <b>${connectionStatus}</b></p>
-				${lastError ? `<p style="color:red;">Last Error: ${lastError}</p>` : ''}
-				${lastError.includes('405') ? '<p style="color:orange;font-weight:bold;">⚠️ 405 Error: Please click "Reset Session" below to fix.</p>' : ''}
-				<p>Please wait, page reloads every 5 seconds. (Bot is restarting if status is 'close')</p>
-				<br>
-				<p>If it's stuck on "connecting" for long:</p>
-				<a href="/reset" style="background:red;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;">Reset Session</a>
-			</body>
-		</html>
-	`);
+// Security headers (no X-Frame-Options so preview iframe works cleanly)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
 });
 
-app.get('/', (req, res) => {
-	if (isConnected) {
-		res.send('Peter-MD Bot is active ✅');
-	} else {
-		res.redirect('/qr');
-	}
+// Serve static UI and uploaded assets
+app.use(express.static(PUBLIC_DIR));
+
+// Public health endpoint (for Vercel/Render/Uptime keep-alive pings)
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    name: config.botName,
+    status: isConnected ? 'connected' : connectionStatus,
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
 });
 
-app.get('/logout', (req, res) => {
-	if (!client) return res.send('Not started yet');
-	client.logout();
-	currentQr = null;
-	res.send('logged out; restart process to obtain fresh QR');
+// Auth routes
+app.get('/api/auth/status', (req, res) => {
+  const authState = getAuthState();
+  res.json({
+    ok: true,
+    needsSetup: authState.needsSetup,
+    envConfigured: authState.envConfigured,
+    authenticated: verifySession(req),
+  });
 });
 
-app.get('/reset', (req, res) => {
-	res.send('Resetting session... Bot is restarting. Check /qr in 30 seconds.');
-	try {
-		if (client) client.end(undefined);
-		fs.rmSync(SESSION_PATH, { recursive: true, force: true });
-	} catch (e) {}
-	setTimeout(() => process.exit(0), 1000);
+app.post('/api/auth/setup', (req, res) => {
+  const passcode = String(req.body?.passcode || '');
+  const result = claimInitialPasscode(passcode);
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  const session = createSessionToken();
+  return res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-    console.log('🌐 Server Running on Port ' + PORT);
-    const baseUrl = process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`;
-    console.log(`📱 Access QR: ${baseUrl}/qr`);
-    console.log(`🔗 WhatsApp Link: ${baseUrl}/whatsapp-link`);
-    console.log(`📊 Status: ${baseUrl}/status`);
+app.post('/api/auth/login', (req, res) => {
+  const passcode = String(req.body?.passcode || '');
+  if (!verifyOwnerPasscode(passcode)) {
+    return res.status(401).json({ ok: false, error: 'Passcode sio sahihi.' });
+  }
+  const session = createSessionToken();
+  return res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
+});
 
-	// Auto-ping to keep Render awake
-	const pingUrl = process.env.RENDER_EXTERNAL_URL || 'https://peter-md-8wpz.onrender.com';
-	setInterval(() => {
-		fetch(pingUrl).then(() => console.log('✅ Keep-alive ping')).catch(() => {});
-	}, 5 * 60 * 1000); // Ping every 5 minutes to prevent sleep
+app.post('/api/auth/logout', (req, res) => {
+  revokeSession(req);
+  return res.json({ ok: true });
+});
+
+// Public-safe overview endpoint
+app.get('/api/overview', async (req, res) => {
+  const globalSettings = await getSetting('global');
+  const pinger = getPingerStatus();
+  const guards = listGroupGuards();
+  const suspendedCount = guards.reduce(
+    (sum, g) => sum + g.suspendedAdmins.filter((a) => !a.restored).length,
+    0
+  );
+  const apologyCount = guards.reduce(
+    (sum, g) => sum + g.suspendedAdmins.filter((a) => !a.restored && a.apologized).length,
+    0
+  );
+  const bannedCount = listBannedUsers().length;
+  const lockedGroupsCount = guards.filter((g) => g.lockdownActive).length;
+  const keyStatus = getTanzaApiKeyStatus();
+
+  res.json({
+    ok: true,
+    bot: {
+      name: config.botName,
+      slug: config.botSlug,
+      menuImage: config.menuImagePublicPath,
+      connected: isConnected,
+      connectionStatus,
+      user: client?.user
+        ? {
+            name: client.user.name || config.botName,
+            phone: getBareNumber(client.user.id),
+          }
+        : null,
+      lastError,
+      mode: globalSettings.mode,
+      prefix: globalSettings.prefix,
+      ownerNumberConfigured: Boolean(globalSettings.ownerNumber),
+      deployedUrl: globalSettings.deployedUrl || '',
+      autoAiPrivate: Boolean(globalSettings.autoAiPrivate),
+      antiKickEnabled: Boolean(globalSettings.antiKickEnabled),
+      autoRejoinEnabled: Boolean(globalSettings.autoRejoinEnabled),
+      antiRogueAdminEnabled: Boolean(globalSettings.antiRogueAdminEnabled),
+      ruleModerationEnabled: Boolean(globalSettings.ruleModerationEnabled),
+      dbMode: isMongoReady() ? 'mongodb' : 'memory',
+    },
+    counts: {
+      lockedGroups: lockedGroupsCount,
+      suspendedAdmins: suspendedCount,
+      pendingApologies: apologyCount,
+      bannedUsers: bannedCount,
+      tanzaEndpoints: TANZA_AI_ENDPOINTS.length,
+    },
+    pinger: {
+      uptimeSeconds: pinger.uptimeSeconds,
+      totalPings: pinger.totalPings,
+      successCount: pinger.successCount,
+      averageLatencyMs: pinger.averageLatencyMs,
+      lastPingAt: pinger.lastPingAt,
+      nextPingAt: pinger.nextPingAt,
+      targetCount: pinger.targets.length,
+    },
+    tanzaAi: {
+      configured: keyStatus.configured,
+      source: keyStatus.source,
+      baseUrl: config.tanzaAi.baseUrl,
+    },
+  });
+});
+
+// WhatsApp connection status (QR + Pairing)
+app.get('/api/whatsapp/status', (req, res) => {
+  res.json({
+    ok: true,
+    connected: isConnected,
+    connectionStatus,
+    qrAvailable: Boolean(currentQrDataUrl),
+    qrDataUrl: currentQrDataUrl,
+    pairingCode: verifySession(req) ? lastPairingCode : '',
+    pairingPhone: verifySession(req) ? lastPairingPhone : '',
+    user: client?.user
+      ? { name: client.user.name || config.botName, phone: getBareNumber(client.user.id) }
+      : null,
+    lastError,
+  });
+});
+
+// Generate WhatsApp Pairing Code for phone number linking
+app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
+  const cleanPhone = config.normalizePhone(req.body?.phoneNumber || '');
+  if (!cleanPhone || cleanPhone.length < 9 || cleanPhone.length > 15) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Weka namba sahihi ya simu (mfano: 255712345678).',
+    });
+  }
+  if (isConnected) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Tanza-MD tayari imeunganishwa kwenye WhatsApp. Reset session kwanza ili kuunganisha namba nyingine.',
+    });
+  }
+  if (!client || typeof client.requestPairingCode !== 'function') {
+    return res.status(503).json({
+      ok: false,
+      error: 'WhatsApp socket bado inawaka. Subiri sekunde chache kisha jaribu tena.',
+    });
+  }
+
+  try {
+    const code = await client.requestPairingCode(cleanPhone);
+    const formatted = String(code || '').match(/.{1,4}/g)?.join('-') || String(code);
+    lastPairingCode = formatted;
+    lastPairingPhone = cleanPhone;
+    return res.json({
+      ok: true,
+      phoneNumber: cleanPhone,
+      pairingCode: formatted,
+      rawCode: code,
+    });
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      error: 'Imeshindwa kutengeneza pairing code. Jaribu Reset Session kisha subiri sekunde 10.',
+      details: err.message,
+    });
+  }
+});
+
+app.post('/api/whatsapp/reset', requireOwnerAuth, async (req, res) => {
+  try {
+    if (client) {
+      try { client.end(undefined); } catch {}
+    }
+    fs.rmSync(SESSION_PATH, { recursive: true, force: true });
+    isConnected = false;
+    currentQr = null;
+    currentQrDataUrl = null;
+    lastPairingCode = '';
+    lastPairingPhone = '';
+    setTimeout(() => startWhatsApp().catch(console.error), 1500);
+    return res.json({ ok: true, message: 'Session imefutwa. QR code na pairing mpya zinatengenezwa.' });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/whatsapp/logout', requireOwnerAuth, async (req, res) => {
+  try {
+    if (client && isConnected) {
+      await client.logout();
+    }
+    isConnected = false;
+    currentQr = null;
+    currentQrDataUrl = null;
+    lastPairingCode = '';
+    return res.json({ ok: true, message: 'Bot imetoka kwenye WhatsApp.' });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Settings routes (never return raw API keys)
+app.get('/api/settings', requireOwnerAuth, async (req, res) => {
+  const settings = await getSetting('global');
+  const keyStatus = getTanzaApiKeyStatus();
+  res.json({
+    ok: true,
+    settings: {
+      mode: settings.mode,
+      prefix: settings.prefix,
+      ownerNumber: settings.ownerNumber || '',
+      deployedUrl: settings.deployedUrl || '',
+      pingIntervalMs: settings.pingIntervalMs,
+      react: Boolean(settings.react),
+      statusview: Boolean(settings.statusview),
+      statuscomment: Boolean(settings.statuscomment),
+      statusreply: settings.statusreply || '',
+      autoAiPrivate: Boolean(settings.autoAiPrivate),
+      autoAiGroup: Boolean(settings.autoAiGroup),
+      antiKickEnabled: Boolean(settings.antiKickEnabled),
+      autoRejoinEnabled: Boolean(settings.autoRejoinEnabled),
+      antiRogueAdminEnabled: Boolean(settings.antiRogueAdminEnabled),
+      ruleModerationEnabled: Boolean(settings.ruleModerationEnabled),
+      blockLinks: Boolean(settings.blockLinks),
+      warningLimit: Number(settings.warningLimit) || 2,
+      bannedWords: Array.isArray(settings.bannedWords) ? settings.bannedWords : [],
+      allowOwnerBypassProtection: Boolean(settings.allowOwnerBypassProtection),
+    },
+    tanzaAi: keyStatus,
+  });
+});
+
+app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
+  const body = req.body || {};
+  const updates = {};
+
+  if (body.mode === 'public' || body.mode === 'private') updates.mode = body.mode;
+  if (typeof body.prefix === 'string' && body.prefix.trim()) {
+    updates.prefix = sanitizeText(body.prefix, 3);
+  }
+  if (typeof body.ownerNumber === 'string') {
+    updates.ownerNumber = config.normalizePhone(body.ownerNumber);
+  }
+  if (typeof body.deployedUrl === 'string') {
+    const raw = body.deployedUrl.trim();
+    if (!raw) {
+      updates.deployedUrl = '';
+    } else {
+      const check = validateExternalUrl(raw);
+      if (!check.valid) {
+        return res.status(400).json({ ok: false, error: `Deploy URL sio sahihi: ${check.error}` });
+      }
+      updates.deployedUrl = check.url;
+      addPingTarget({
+        id: 'primary-deploy',
+        label: 'Primary Deployment URL',
+        url: check.url,
+        enabled: true,
+        lastStatus: null,
+        lastLatencyMs: null,
+        lastOk: null,
+        lastCheckedAt: null,
+      });
+    }
+  }
+  if (typeof body.pingIntervalMs === 'number' && Number.isFinite(body.pingIntervalMs)) {
+    const safeMs = await reschedulePinger(body.pingIntervalMs);
+    updates.pingIntervalMs = safeMs;
+  }
+
+  for (const flag of [
+    'react',
+    'statusview',
+    'statuscomment',
+    'autoAiPrivate',
+    'autoAiGroup',
+    'antiKickEnabled',
+    'autoRejoinEnabled',
+    'antiRogueAdminEnabled',
+    'ruleModerationEnabled',
+    'blockLinks',
+    'allowOwnerBypassProtection',
+  ]) {
+    if (typeof body[flag] === 'boolean') updates[flag] = body[flag];
+  }
+
+  if (typeof body.statusreply === 'string') {
+    updates.statusreply = sanitizeText(body.statusreply, 200);
+  }
+  if (typeof body.warningLimit === 'number' && Number.isFinite(body.warningLimit)) {
+    updates.warningLimit = Math.max(1, Math.min(10, Math.round(body.warningLimit)));
+  }
+  if (Array.isArray(body.bannedWords)) {
+    updates.bannedWords = body.bannedWords
+      .map((w) => sanitizeText(String(w || ''), 40).toLowerCase())
+      .filter(Boolean)
+      .slice(0, 100);
+  }
+
+  // Optional runtime-only Tanza-AI API key update (never written to disk or returned)
+  if (typeof body.tanzaApiKey === 'string') {
+    setSessionTanzaApiKey(body.tanzaApiKey);
+  }
+
+  const saved = await updateSetting('global', updates);
+  res.json({
+    ok: true,
+    settings: saved,
+    tanzaAi: getTanzaApiKeyStatus(),
+  });
+});
+
+// Protection & Apology queue routes
+app.get('/api/protection', (req, res) => {
+  res.json({
+    ok: true,
+    groups: listGroupGuards(),
+    bannedUsers: listBannedUsers(),
+  });
+});
+
+app.post('/api/protection/approve', requireOwnerAuth, async (req, res) => {
+  const groupJid = sanitizeText(req.body?.groupJid || '', 120);
+  const phone = config.normalizePhone(req.body?.phone || '');
+  if (!phone) return res.status(400).json({ ok: false, error: 'Namba inahitajika.' });
+  const result = await approveAndRestoreAdmin(client, groupJid, phone);
+  if (!result.ok) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.post('/api/protection/ban', requireOwnerAuth, async (req, res) => {
+  const phone = config.normalizePhone(req.body?.phone || '');
+  const reason = sanitizeText(req.body?.reason || 'Kuvunja sheria za group', 200);
+  if (!phone || phone.length < 9) {
+    return res.status(400).json({ ok: false, error: 'Weka namba sahihi ya simu.' });
+  }
+  const jid = toJid(phone);
+  await updateUser(jid, { banned: true, banReason: reason, bannedAt: new Date() });
+  res.json({ ok: true, phone, reason });
+});
+
+app.post('/api/protection/unban', requireOwnerAuth, async (req, res) => {
+  const phone = config.normalizePhone(req.body?.phone || '');
+  if (!phone) return res.status(400).json({ ok: false, error: 'Namba inahitajika.' });
+  await updateUser(toJid(phone), {
+    banned: false,
+    warnings: 0,
+    banReason: '',
+    bannedAt: null,
+    apologyPending: false,
+  });
+  res.json({ ok: true, phone });
+});
+
+app.post('/api/protection/lockdown/lift', requireOwnerAuth, (req, res) => {
+  const groupJid = sanitizeText(req.body?.groupJid || '', 120);
+  if (!groupJid) return res.status(400).json({ ok: false, error: 'Group ID inahitajika.' });
+  liftGroupLockdown(client, groupJid);
+  res.json({ ok: true, groupJid });
+});
+
+// Keep-alive pinger routes
+app.get('/api/pinger', (req, res) => {
+  res.json({ ok: true, ...getPingerStatus() });
+});
+
+app.post('/api/pinger/targets', requireOwnerAuth, (req, res) => {
+  const label = sanitizeText(req.body?.label || 'Deployed Bot URL', 60);
+  const check = validateExternalUrl(req.body?.url || '');
+  if (!check.valid) {
+    return res.status(400).json({ ok: false, error: check.error });
+  }
+  const target = addPingTarget({
+    id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label,
+    url: check.url,
+    enabled: true,
+    lastStatus: null,
+    lastLatencyMs: null,
+    lastOk: null,
+    lastCheckedAt: null,
+  });
+  res.json({ ok: true, target });
+});
+
+app.delete('/api/pinger/targets/:id', requireOwnerAuth, (req, res) => {
+  const removed = removePingTarget(String(req.params.id || ''));
+  if (!removed) return res.status(404).json({ ok: false, error: 'Target haikupatikana.' });
+  res.json({ ok: true });
+});
+
+app.post('/api/pinger/run', requireOwnerAuth, async (req, res) => {
+  const results = await runKeepAliveCycle();
+  res.json({ ok: true, results, status: getPingerStatus() });
+});
+
+// Tanza-AI Official Endpoints Catalog & Server Proxy Tester
+app.get('/api/tanza-ai/endpoints', (req, res) => {
+  res.json({
+    ok: true,
+    baseUrl: config.tanzaAi.baseUrl,
+    keyStatus: getTanzaApiKeyStatus(),
+    endpoints: TANZA_AI_ENDPOINTS,
+    recentLogs: getAiHistory(),
+  });
+});
+
+app.post('/api/tanza-ai/test', requireOwnerAuth, async (req, res) => {
+  const endpointId = String(req.body?.endpointId || '');
+  const endpoint = TANZA_AI_ENDPOINTS.find((e) => e.id === endpointId);
+  if (!endpoint) {
+    return res.status(400).json({ ok: false, error: 'Endpoint ya Tanza-AI haijulikani.' });
+  }
+  const payload = endpoint.method === 'POST' ? req.body?.payload || {} : null;
+  const result = await callTanzaEndpoint(endpoint.method, endpoint.path, payload);
+  return res.status(result.ok ? 200 : result.status || 502).json(result);
+});
+
+// Legacy route redirect
+app.get('/qr', (req, res) => {
+  res.redirect('/#connect');
+});
+
+app.get('/status', (req, res) => {
+  res.redirect('/api/health');
+});
+
+// SPA fallback
+app.get('*', (req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
+
+const PORT = Number(process.env.PORT) || 3000;
+
+async function bootstrap() {
+  await connectDB();
+  await startPinger();
+  startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Tanza-MD Control Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Fatal bootstrap error:', err);
+  process.exit(1);
 });

@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tanza-MD — WhatsApp Bot Control Console</title>
+  <meta name="description" content="Tanza-MD WhatsApp bot control panel with pairing code & QR linking, live Vercel/Render keep-alive pinger, anti-kick group lockdown & apology recovery, and Tanza-AI API integration." />
+  <meta property="og:title" content="Tanza-MD — WhatsApp Bot Control Console" />
+  <meta property="og:description" content="Deploy, link via pairing code or QR, keep bots alive with automated pings, protect WhatsApp groups, and integrate all 11 Tanza-AI endpoints." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-wordmark">Tanza-MD</span>
+      </div>
+      <nav class="side-nav" aria-label="Primary navigation">
+        <button type="button" class="nav-item active" data-view="overview">Overview &amp; Menu</button>
+        <button type="button" class="nav-item" data-view="connect">Connect Device</button>
+        <button type="button" class="nav-item" data-view="pinger">Live Keep-Alive</button>
+        <button type="button" class="nav-item" data-view="protection">Group Protection</button>
+        <button type="button" class="nav-item" data-view="ai">Tanza-AI Studio</button>
+        <button type="button" class="nav-item" data-view="settings">Owner Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="meta-line" id="sidebar-auth-state">Read-only mode</div>
+        <button type="button" class="btn btn-secondary btn-full" id="btn-open-auth">Owner Sign In</button>
+        <button type="button" class="btn btn-ghost btn-full hidden" id="btn-logout">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle navigation">Menu</button>
+          <div class="breadcrumb">
+            <span class="crumb-root">Tanza-MD</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current" id="view-title">Overview &amp; Menu</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-primary" id="btn-top-connect">Link Device</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+        <!-- Inline Auth Banner when owner passcode needs setup or login -->
+        <section id="auth-panel" class="panel auth-panel hidden">
+          <div class="panel-header">
+            <h2 id="auth-panel-title">Owner Access</h2>
+            <button type="button" class="btn btn-ghost" id="btn-close-auth">Close</button>
+          </div>
+          <p class="panel-desc" id="auth-panel-desc">
+            Ingia na owner passcode ili kudhibiti bot, pairing code, anti-kick lockdown, na Tanza-AI API key.
+          </p>
+          <form id="auth-form" class="inline-form">
+            <label class="field">
+              <span class="field-label">Owner Passcode</span>
+              <input type="password" id="auth-passcode" autocomplete="current-password" placeholder="Angalau herufi 6" required />
+            </label>
+            <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
+          </form>
+        </section>
+
+        <!-- VIEW 1: OVERVIEW & MENU -->
+        <section class="view active" id="view-overview">
+          <div class="kpi-grid" id="overview-kpis">
+            <div class="kpi-cell">
+              <div class="kpi-label">WhatsApp Status</div>
+              <div class="kpi-value" id="kpi-wa-status">Starting</div>
+              <div class="kpi-sub" id="kpi-wa-sub">Waiting for device link</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Bot Access Mode</div>
+              <div class="kpi-value" id="kpi-mode">Private</div>
+              <div class="kpi-sub" id="kpi-mode-sub">Owner-only commands</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Keep-Alive Pings</div>
+              <div class="kpi-value tabular" id="kpi-pings">0</div>
+              <div class="kpi-sub tabular" id="kpi-latency">Avg latency: 0 ms</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Moderation Queue</div>
+              <div class="kpi-value tabular" id="kpi-apologies">0</div>
+              <div class="kpi-sub tabular" id="kpi-banned">0 banned · 0 locked groups</div>
+            </div>
+          </div>
+
+          <div class="overview-split">
+            <div class="panel menu-preview-card">
+              <div class="menu-image-frame">
+                <img
+                  src="/assets/aistudio/image_3181a184.png"
+                  alt="Tanza-MD official bot menu banner"
+                  class="menu-image"
+                  referrerpolicy="no-referrer"
+                  id="menu-banner-img"
+                />
+                <div class="menu-image-fallback hidden" id="menu-image-fallback">
+                  <span>Tanza-MD</span>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="eyebrow">Bot Menu Preview · Image Attached</div>
+                <h2>Tanza-MD WhatsApp Menu</h2>
+                <p class="panel-desc">
+                  Picha hii hutumika moja kwa moja kwenye amri ya <code class="mono">.menu</code> na <code class="mono">.help</code> ya WhatsApp. Bot linatumia Tanza-AI kwa mazungumzo ya private pekee na linazuia kutolewa kwenye groups.
+                </p>
+                <div class="action-row">
+                  <button type="button" class="btn btn-primary" data-jump="connect">Pair Phone / QR</button>
+                  <button type="button" class="btn btn-secondary" data-jump="ai">Open Tanza-AI (11 APIs)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Quick Controls</h3>
+                <span class="meta-inline" id="overview-db-mode">Memory store</span>
+              </div>
+              <div class="control-list">
+                <div class="control-row">
+                  <div>
+                    <div class="control-title">Public / Private Mode</div>
+                    <div class="control-desc">Private huruhusu mmiliki pekee. Public huruhusu watu wote.</div>
+                  </div>
+                  <div class="segmented" role="group" aria-label="Bot access mode">
+                    <button type="button" class="seg-btn" id="mode-btn-private" data-mode="private">Private</button>
+                    <button type="button" class="seg-btn" id="mode-btn-public" data-mode="public">Public</button>
+                  </div>
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-title">Anti-Kick &amp; Auto-Rejoin</div>
+                    <div class="control-desc">Huzuia bot kutolewa na kuondoa admin mkaidi hadi aombe msamaha.</div>
+                  </div>
+                  <span class="state-text" id="ov-guard-state">Enabled</span>
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-title">Tanza-AI Private Assistant</div>
+                    <div class="control-desc">Hujibu maswali ya inbox (PM) kupitia Tanza-AI API.</div>
+                  </div>
+                  <span class="state-text" id="ov-ai-state">Key missing</span>
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-title">Deployed URL</div>
+                    <div class="control-desc mono truncate" id="ov-deploy-url">Not configured yet</div>
+                  </div>
+                  <button type="button" class="btn btn-secondary" data-jump="pinger">Configure</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Command Reference</h3>
+              <span class="meta-inline">Prefix: <code class="mono" id="ov-prefix">.</code></span>
+            </div>
+            <div class="command-grid">
+              <div class="cmd-group">
+                <h4>Owner &amp; Mode</h4>
+                <ul class="cmd-list">
+                  <li><code class="mono">.public</code> — Washa mode ya umma</li>
+                  <li><code class="mono">.private</code> — Funga kwa mmiliki tu</li>
+                  <li><code class="mono">.antiguard on|off</code> — Ulinzi wa group</li>
+                  <li><code class="mono">.autorejoin on|off</code> — Kurudi group</li>
+                  <li><code class="mono">.approve &lt;namba&gt;</code> — Rudisha admin</li>
+                  <li><code class="mono">.ban</code> / <code class="mono">.unban</code> — Funga akaunti</li>
+                </ul>
+              </div>
+              <div class="cmd-group">
+                <h4>Tanza-AI Endpoints</h4>
+                <ul class="cmd-list">
+                  <li><code class="mono">.ai &lt;swali&gt;</code> — Text AI (SW/EN)</li>
+                  <li><code class="mono">.powerful &lt;swali&gt;</code> — Reasoning</li>
+                  <li><code class="mono">.voice &lt;ujumbe&gt;</code> — Text to Voice</li>
+                  <li><code class="mono">.translate &lt;en|sw&gt;</code> — Tafsiri</li>
+                  <li><code class="mono">.code &lt;lugha&gt;</code> — Code Generator</li>
+                  <li><code class="mono">.shield &lt;payload&gt;</code> — Security Scan</li>
+                </ul>
+              </div>
+              <div class="cmd-group">
+                <h4>Group &amp; Media</h4>
+                <ul class="cmd-list">
+                  <li><code class="mono">.kick</code> / <code class="mono">.add</code> / <code class="mono">.tagall</code></li>
+                  <li><code class="mono">.promote</code> / <code class="mono">.demote</code></li>
+                  <li><code class="mono">.open</code> / <code class="mono">.close</code> / <code class="mono">.lockdown off</code></li>
+                  <li><code class="mono">.play &lt;wimbo&gt;</code> — YouTube audio</li>
+                  <li><code class="mono">.tiktok &lt;link&gt;</code> — TikTok video</li>
+                  <li><code class="mono">.walink</code> / <code class="mono">.ping</code> / <code class="mono">.botstatus</code></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CONNECT DEVICE -->
+        <section class="view" id="view-connect">
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Pair with Phone Number</h3>
+                <span class="meta-inline">Baileys Pairing Code</span>
+              </div>
+              <p class="panel-desc">
+                Weka namba yako ya WhatsApp yenye country code (mfano <code class="mono">255712345678</code>) kupata code ya kuunganisha kifaa.
+              </p>
+              <form id="pair-form" class="stack-form">
+                <label class="field">
+                  <span class="field-label">WhatsApp Phone Number</span>
+                  <input type="tel" id="pair-phone" placeholder="255712345678" required />
+                </label>
+                <div class="action-row">
+                  <button type="submit" class="btn btn-primary" id="btn-request-pair">Get Pairing Code</button>
+                  <button type="button" class="btn btn-secondary" id="btn-reset-session">Reset Session</button>
+                </div>
+              </form>
+              <div class="pair-result hidden" id="pair-result">
+                <div class="field-label">Your Pairing Code</div>
+                <div class="pair-code mono" id="pair-code-value">----</div>
+                <p class="panel-desc">
+                  WhatsApp → Linked Devices → Link a device → Link with phone number instead.
+                </p>
+                <button type="button" class="btn btn-secondary" id="btn-copy-pair">Copy Code</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Scan QR Code</h3>
+                <span class="meta-inline" id="wa-conn-status">Starting</span>
+              </div>
+              <div class="qr-stage" id="qr-stage">
+                <img id="qr-image" class="qr-img hidden" alt="WhatsApp QR code" />
+                <div id="qr-empty" class="empty-state">
+                  <div class="empty-title" id="qr-empty-title">Loading QR Code</div>
+                  <p class="empty-desc" id="qr-empty-desc">
+                    QR code itaonekana hapa ikiwa bot haijaunganishwa. Unaweza pia kutumia Pairing Code upande wa kushoto.
+                  </p>
+                </div>
+              </div>
+              <div class="action-row top-gap">
+                <button type="button" class="btn btn-secondary" id="btn-refresh-qr">Refresh Status</button>
+                <button type="button" class="btn btn-danger hidden" id="btn-wa-logout">Disconnect Bot</button>
+              </div>
+              <p class="error-text hidden" id="wa-error-text"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: LIVE KEEP-ALIVE PINGER -->
+        <section class="view" id="view-pinger">
+          <div class="kpi-grid">
+            <div class="kpi-cell">
+              <div class="kpi-label">Total Pings Sent</div>
+              <div class="kpi-value tabular" id="ping-total">0</div>
+              <div class="kpi-sub tabular" id="ping-success">0 successful</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Average Latency</div>
+              <div class="kpi-value tabular" id="ping-avg-ms">0 ms</div>
+              <div class="kpi-sub">HTTP response time</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Server Uptime</div>
+              <div class="kpi-value tabular" id="ping-uptime">0m</div>
+              <div class="kpi-sub">Continuous process</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Next Scheduled Ping</div>
+              <div class="kpi-value tabular" id="ping-next">--:--</div>
+              <div class="kpi-sub">Auto keep-alive loop</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Add Deployed Bot URL (Vercel, Render, Railway)</h3>
+              <button type="button" class="btn btn-primary" id="btn-ping-now">Ping All Now</button>
+            </div>
+            <p class="panel-desc">
+              Weka URL yako iliyokwisha deploywa (mfano <code class="mono">https://tanza-md.vercel.app/api/health</code>) ili tovuti iwe inaipiga ping kila mara na kuiweka live.
+            </p>
+            <form id="ping-target-form" class="inline-form">
+              <label class="field">
+                <span class="field-label">Label</span>
+                <input type="text" id="ping-label" placeholder="Vercel Bot #1" required />
+              </label>
+              <label class="field field-grow">
+                <span class="field-label">Deployment URL</span>
+                <input type="url" id="ping-url" placeholder="https://your-bot.vercel.app" required />
+              </label>
+              <button type="submit" class="btn btn-secondary">Add Target</button>
+            </form>
+            <div class="table-wrap top-gap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>URL</th>
+                    <th class="num">Last HTTP</th>
+                    <th class="num">Latency</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ping-targets-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Recent Ping Activity</h3>
+              <span class="meta-inline tabular" id="ping-history-count">0 logs</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Target</th>
+                    <th>Result</th>
+                    <th class="num">HTTP</th>
+                    <th class="num">Latency</th>
+                  </tr>
+                </thead>
+                <tbody id="ping-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: GROUP PROTECTION -->
+        <section class="view" id="view-protection">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Protection Policies</h3>
+              <button type="button" class="btn btn-primary" id="btn-save-protection">Save Protection Rules</button>
+            </div>
+            <div class="toggle-grid">
+              <label class="toggle-card">
+                <input type="checkbox" id="chk-antikick" />
+                <div>
+                  <div class="control-title">Anti-Kick Defense</div>
+                  <div class="control-desc">Huzuia bot kutolewa au kushushwa admin bila ruhusa ya mmiliki.</div>
+                </div>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="chk-autorejoin" />
+                <div>
+                  <div class="control-title">Auto-Rejoin Group</div>
+                  <div class="control-desc">Huhifadhi invite link na kurudi automatic ikitokea bot imetolewa.</div>
+                </div>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="chk-lockdown" />
+                <div>
+                  <div class="control-title">Anti-Rogue Admin Lockdown</div>
+                  <div class="control-desc">Huondoa maadmin wengine mpaka waombe msamaha na kuidhinishwa.</div>
+                </div>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="chk-moderation" />
+                <div>
+                  <div class="control-title">Rule Violation Auto-Ban</div>
+                  <div class="control-desc">Hufungia akaunti ya user anayepost matusi, NSFW, au maudhui mabaya.</div>
+                </div>
+              </label>
+              <label class="toggle-card">
+                <input type="checkbox" id="chk-blocklinks" />
+                <div>
+                  <div class="control-title">Block Unauthorized Links</div>
+                  <div class="control-desc">Hufuta links zisizo na ruhusa kwenye groups na kuweka onyo.</div>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">Warnings Before Auto-Ban</span>
+                <input type="number" id="input-warning-limit" min="1" max="10" value="2" />
+              </label>
+            </div>
+            <label class="field top-gap">
+              <span class="field-label">Prohibited Words (comma-separated)</span>
+              <textarea id="input-banned-words" rows="2" placeholder="porn, xxx, spam, scam"></textarea>
+            </label>
+          </div>
+
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Suspended Admins &amp; Apologies</h3>
+                <span class="meta-inline tabular" id="suspended-count">0 pending</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Phone / Group</th>
+                      <th>Status</th>
+                      <th>Apology</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="suspended-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Banned User Accounts</h3>
+                <span class="meta-inline tabular" id="banned-count">0 banned</span>
+              </div>
+              <form id="ban-form" class="inline-form bottom-gap">
+                <label class="field">
+                  <span class="field-label">Phone Number</span>
+                  <input type="tel" id="ban-phone" placeholder="255712345678" required />
+                </label>
+                <label class="field field-grow">
+                  <span class="field-label">Reason</span>
+                  <input type="text" id="ban-reason" placeholder="Kuvunja sheria za group" required />
+                </label>
+                <button type="submit" class="btn btn-danger">Ban</button>
+              </form>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Phone</th>
+                      <th>Reason</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="banned-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: TANZA-AI STUDIO -->
+        <section class="view" id="view-ai">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Tanza-AI Gateway Configuration</h3>
+              <span class="meta-inline" id="ai-key-status">Checking key...</span>
+            </div>
+            <p class="panel-desc">
+              Endpoint: <code class="mono">https://www.ptaditech.xyz/api/v1</code> · Authentication: <code class="mono">Authorization: Bearer</code>. Key inahifadhiwa server-side pekee na haionyeshwi tena kwenye browser.
+            </p>
+            <form id="ai-config-form" class="inline-form">
+              <label class="field field-grow">
+                <span class="field-label">Session Tanza-AI API Key (optional override for env)</span>
+                <input type="password" id="ai-api-key-input" placeholder="tanza_live_..." autocomplete="off" />
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-ai-private" />
+                <span>Auto-Reply Private (PM)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-ai-group" />
+                <span>Allow in Groups</span>
+              </label>
+              <button type="submit" class="btn btn-primary">Save AI Config</button>
+            </form>
+          </div>
+
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>11 Official Endpoints</h3>
+                <span class="meta-inline">Per-request coin pricing</span>
+              </div>
+              <div class="endpoint-list" id="endpoint-list"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3 id="tester-title">Endpoint Tester</h3>
+                <span class="meta-inline mono" id="tester-path">/text</span>
+              </div>
+              <form id="ai-tester-form" class="stack-form">
+                <label class="field">
+                  <span class="field-label">JSON Request Payload</span>
+                  <textarea id="ai-tester-payload" rows="7" class="mono"></textarea>
+                </label>
+                <div class="action-row">
+                  <button type="submit" class="btn btn-primary" id="btn-run-ai-test">Send Request</button>
+                  <span class="meta-inline tabular" id="ai-test-meta"></span>
+                </div>
+              </form>
+              <div class="field top-gap">
+                <span class="field-label">Response Output</span>
+                <pre class="code-output mono" id="ai-tester-output">Chagua endpoint na ubofye "Send Request" kujaribu Tanza-AI.</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: OWNER SETTINGS -->
+        <section class="view" id="view-settings">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Owner &amp; Bot Configuration</h3>
+              <span class="meta-inline">Applied live to WhatsApp</span>
+            </div>
+            <form id="settings-form" class="stack-form">
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">Owner WhatsApp Number</span>
+                  <input type="tel" id="set-owner" placeholder="255712345678" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Command Prefix</span>
+                  <input type="text" id="set-prefix" maxlength="3" placeholder="." />
+                </label>
+                <label class="field">
+                  <span class="field-label">Bot Access Mode</span>
+                  <select id="set-mode">
+                    <option value="private">Private (Owner Only)</option>
+                    <option value="public">Public (Everyone)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Keep-Alive Ping Interval (seconds)</span>
+                  <input type="number" id="set-ping-interval" min="60" max="3600" value="240" />
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">Primary Deployed URL (Vercel / Render / Railway)</span>
+                <input type="url" id="set-deploy-url" placeholder="https://tanza-md.vercel.app" />
+              </label>
+              <label class="field">
+                <span class="field-label">Status Auto-Reply Text</span>
+                <input type="text" id="set-status-reply" placeholder="Tanza-MD: Status nzuri sana!" />
+              </label>
+              <div class="toggle-grid">
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-statusview" />
+                  <div>
+                    <div class="control-title">Auto-View Status</div>
+                    <div class="control-desc">Soma status za contacts moja kwa moja.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-statuscomment" />
+                  <div>
+                    <div class="control-title">Auto-Reply Status</div>
+                    <div class="control-desc">Tuma ujumbe mfupi kwenye status za contacts.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-react" />
+                  <div>
+                    <div class="control-title">Auto-React Messages</div>
+                    <div class="control-desc">Weka reaction kwenye ujumbe mpya.</div>
+                  </div>
+                </label>
+              </div>
+              <div class="action-row">
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

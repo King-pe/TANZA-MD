@@ -1,0 +1,5 @@
+{
+  "name": "Tanza-MD",
+  "description": "Tanza-MD WhatsApp bot control panel with pairing code & QR linking, live Vercel/Render keep-alive pinger, anti-kick group lockdown & apology recovery, and Tanza-AI API integration.",
+  "requestFramePermissions": []
+}
