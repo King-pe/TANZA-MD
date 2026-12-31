@@ -63,4 +63,4 @@ Kama unapata hitilafu ya "Couldn't login" baada ya kuscan au kuingiza kodi:
 3. Jaribu kusafisha sessions folder na kuanza tena
 
 ---
-**Made with ❤️ by Manus**
+**Made with ❤️ by Peter Joram**
