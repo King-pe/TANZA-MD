@@ -392,7 +392,9 @@
       : 'Key required';
     $('ov-ai-state').className = `state-text ${data.tanzaAi.configured ? 'ok' : 'warn'}`;
 
-    $('ov-deploy-url').textContent = bot.deployedUrl || 'Not configured yet';
+    const resolvedConnectUrl = bot.connectUrl || `${window.location.origin}/connect`;
+    $('ov-deploy-url').textContent = resolvedConnectUrl;
+    $('ov-deploy-url').dataset.url = resolvedConnectUrl;
     $('ov-prefix').textContent = bot.prefix || '.';
     $('overview-db-mode').textContent = firebaseSynced
       ? 'Firebase Firestore synced'
@@ -709,12 +711,15 @@
     $('set-owner').value = s.ownerNumber || '';
     $('set-prefix').value = s.prefix || '.';
     $('set-mode').value = s.mode || 'private';
-    $('set-ping-interval').value = Math.round((s.pingIntervalMs || 240000) / 1000);
+    $('set-ping-interval').value = Math.round((s.pingIntervalMs || 180000) / 1000);
     $('set-deploy-url').value = s.deployedUrl || '';
     $('set-status-reply').value = s.statusreply || '';
     $('set-statusview').checked = Boolean(s.statusview);
     $('set-statuscomment').checked = Boolean(s.statuscomment);
     $('set-react').checked = Boolean(s.react);
+    if ($('set-public-pairing')) {
+      $('set-public-pairing').checked = s.publicPairingEnabled !== false;
+    }
 
     $('chk-antikick').checked = Boolean(s.antiKickEnabled);
     $('chk-autorejoin').checked = Boolean(s.autoRejoinEnabled);
@@ -1048,10 +1053,23 @@
       }
     });
 
+    // Copy Public Connect Link in Overview
+    const copyConnectBtn = $('btn-copy-connect-url');
+    if (copyConnectBtn) {
+      copyConnectBtn.addEventListener('click', () => {
+        const url = $('ov-deploy-url')?.dataset?.url || `${window.location.origin}/connect`;
+        navigator.clipboard?.writeText(url).then(() => {
+          showToast('Link ya kuunganisha watumiaji imenakiliwa.', 'success');
+        }).catch(() => {
+          showToast(url, 'info');
+        });
+      });
+    }
+
     // Owner Settings Form
     $('settings-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const intervalSec = Number($('set-ping-interval').value) || 240;
+      const intervalSec = Number($('set-ping-interval').value) || 180;
       await updateSettings(
         {
           ownerNumber: $('set-owner').value.trim(),
@@ -1063,6 +1081,7 @@
           statusview: $('set-statusview').checked,
           statuscomment: $('set-statuscomment').checked,
           react: $('set-react').checked,
+          publicPairingEnabled: $('set-public-pairing') ? $('set-public-pairing').checked : true,
         },
         'Mipangilio ya Tanza-MD imehifadhiwa.'
       );

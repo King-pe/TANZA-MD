@@ -75,13 +75,49 @@ function formatNowEat() {
   }
 }
 
-function buildMenuText(globalSettings, prefix = '.', pushName = '') {
+function getPublicConnectUrl(globalSettings = {}, fallbackBaseUrl = '') {
+  const candidates = [
+    globalSettings.deployedUrl,
+    globalSettings.runtimePublicUrl,
+    fallbackBaseUrl,
+    config.deployedUrl,
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim().replace(/\/+$/, '');
+    if (!clean) continue;
+    try {
+      const parsed = new URL(/^https?:\/\//i.test(clean) ? clean : `https://${clean}`);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}/connect`;
+      }
+    } catch {
+      // skip invalid URL
+    }
+  }
+  return '';
+}
+
+function buildMenuText(globalSettings, prefix = '.', pushName = '', runtimeBaseUrl = '') {
   const modeLabel = globalSettings.mode === 'public' ? 'PUBLIC' : 'PRIVATE';
   const aiPrivateLabel = globalSettings.autoAiPrivate ? 'ON' : 'OFF';
   const guardLabel = globalSettings.antiKickEnabled ? 'ON' : 'OFF';
-  const deployUrl = globalSettings.deployedUrl || 'Configured on Dashboard';
+  const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl);
   const displayName = String(pushName || config.botName || 'Owner').trim().slice(0, 32);
   const totalCmds = 40;
+
+  const footerLines = connectUrl
+    ? [
+        `╭── 『 *UNGANISHA BOT & KEEP-ALIVE* 』`,
+        `│ 🔗 Connect Link: ${connectUrl}`,
+        `│ 🟢 Auto-Ping 24/7: *ACTIVE*`,
+        `╰────────────────────`,
+      ]
+    : [
+        `╭── 『 *UNGANISHA BOT & KEEP-ALIVE* 』`,
+        `│ 🔗 Connect Link: /connect`,
+        `│ 🟢 Auto-Ping 24/7: *ACTIVE*`,
+        `╰────────────────────`,
+      ];
 
   return [
     `╭────────────────────────╮`,
@@ -139,11 +175,11 @@ function buildMenuText(globalSettings, prefix = '.', pushName = '') {
     `│ ${prefix}ping | ${prefix}botstatus | ${prefix}menu`,
     `╰────────────────────`,
     ``,
-    `_Deploy: ${deployUrl}_`,
+    ...footerLines,
   ].join('\n');
 }
 
-async function handleCommand(sock, m, body, prefix = '.') {
+async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
   const from = m.key.remoteJid;
   const isGroup = from.endsWith('@g.us');
   const sender = m.key.fromMe ? getBotJid(sock) : (m.key.participant || from);
@@ -225,7 +261,7 @@ async function handleCommand(sock, m, body, prefix = '.') {
     case 'menu':
     case 'help': {
       const pushName = m.pushName || sock.user?.name || config.botName;
-      const menuText = buildMenuText(globalSettings, prefix, pushName);
+      const menuText = buildMenuText(globalSettings, prefix, pushName, runtimeBaseUrl);
       const imageBuffer = getMenuImagePayload();
       const sendTargets = targetFallbackJid ? [from, targetFallbackJid] : [from];
       let sentOk = false;
@@ -803,8 +839,12 @@ async function handleCommand(sock, m, body, prefix = '.') {
     }
 
     case 'qrcode': {
-      const targetUrl = globalSettings.deployedUrl || 'https://your-tanza-md-url.vercel.app';
-      await reply(`Fungua dashboard ya Tanza-MD kupata QR code au Pairing Code:\n${targetUrl}`);
+      const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl);
+      await reply(
+        connectUrl
+          ? `Fungua link hii kuunganisha WhatsApp yako na Tanza-MD (QR au Pairing Code):\n${connectUrl}`
+          : 'Fungua ukurasa wa `/connect` kwenye site ya Tanza-MD kuunganisha WhatsApp yako (QR au Pairing Code).'
+      );
       break;
     }
 
@@ -813,4 +853,4 @@ async function handleCommand(sock, m, body, prefix = '.') {
   }
 }
 
-module.exports = { handleCommand, buildMenuText, getMenuImagePayload };
+module.exports = { handleCommand, buildMenuText, getMenuImagePayload, getPublicConnectUrl };

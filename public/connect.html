@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unganisha Tanza-MD — WhatsApp Connect</title>
+  <meta name="description" content="Unganisha WhatsApp yako na Tanza-MD kupitia QR code au Pairing Code. Bot inabaki live saa 24 na auto keep-alive." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .public-wrap {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .public-container {
+      width: 100%;
+      max-width: 820px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .public-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 2px;
+    }
+    .public-title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+    .public-sub {
+      color: var(--text-secondary);
+      font-size: 13px;
+      margin: 2px 0 0;
+    }
+    .public-meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 16px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+    .public-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .public-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 4px 2px;
+    }
+    .public-footer a {
+      color: var(--text-secondary);
+      text-decoration: none;
+    }
+    .public-footer a:hover {
+      color: var(--text-primary);
+    }
+    .public-notice {
+      font-size: 12.5px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--text-secondary);
+      margin-top: 8px;
+    }
+    .public-notice.error {
+      border-color: rgba(220, 38, 38, 0.45);
+      color: #fca5a5;
+      background: rgba(220, 38, 38, 0.08);
+    }
+    .public-notice.ok {
+      border-color: rgba(22, 163, 74, 0.4);
+      color: #86efac;
+      background: rgba(22, 163, 74, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <div class="public-wrap">
+    <div class="public-container">
+      <header class="public-header">
+        <div>
+          <h1 class="public-title">Tanza-MD Connect</h1>
+          <p class="public-sub">Unganisha WhatsApp yako kwa urahisi kupitia Pairing Code au QR Code.</p>
+        </div>
+        <span class="meta-inline" id="pub-status-badge">Inakagua...</span>
+      </header>
+
+      <div class="public-meta-bar">
+        <span><span class="public-dot"></span>Auto Keep-Alive 24/7: <strong id="pub-keepalive-state">Active</strong></span>
+        <span class="mono tabular" id="pub-ping-meta">Pings: 0 · Uptime: 0m</span>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Pairing Code</h3>
+            <span class="meta-inline">Google Chrome (Ubuntu)</span>
+          </div>
+          <p class="panel-desc">
+            Weka namba yako ya WhatsApp yenye country code (mfano <code class="mono">255712345678</code>) kisha utapokea code ya kuunganisha.
+          </p>
+          <form id="pub-pair-form" class="stack-form">
+            <label class="field">
+              <span class="field-label">Namba ya WhatsApp</span>
+              <input type="tel" id="pub-phone" placeholder="255712345678" required />
+            </label>
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary" id="pub-pair-btn">Pata Pairing Code</button>
+            </div>
+          </form>
+          <div class="public-notice hidden" id="pub-pair-msg"></div>
+          <div class="pair-result hidden" id="pub-pair-result">
+            <div class="field-label">Pairing Code Yako</div>
+            <div class="pair-code mono" id="pub-pair-code">----</div>
+            <p class="panel-desc">
+              Fungua WhatsApp → Linked Devices → Link a device → Link with phone number instead.
+            </p>
+            <button type="button" class="btn btn-secondary" id="pub-copy-code">Copy Code</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Scan QR Code</h3>
+            <span class="meta-inline" id="pub-qr-label">Subiri</span>
+          </div>
+          <div class="qr-stage">
+            <img id="pub-qr-img" class="qr-img hidden" alt="WhatsApp QR code" />
+            <div id="pub-locked-panel" class="locked-panel hidden" role="status" aria-live="polite">
+              <div class="locked-icons" aria-hidden="true">
+                <span class="locked-icon-box ok">
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </span>
+                <span class="locked-icon-box lock">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+                  </svg>
+                </span>
+              </div>
+              <div class="locked-title">Bot Imeunganishwa &amp; Iko Live</div>
+              <p class="empty-desc" id="pub-locked-desc">
+                WhatsApp imeungwa na inaendelea kufanya kazi masaa 24 hata ukiwa offline.
+              </p>
+              <div class="locked-meta mono tabular" id="pub-locked-meta"></div>
+            </div>
+            <div id="pub-qr-empty" class="empty-state">
+              <div class="empty-title" id="pub-empty-title">Inaandaa QR Code</div>
+              <p class="empty-desc" id="pub-empty-desc">
+                QR code itaonekana hapa ikiwa bot haijaunganishwa. Unaweza pia kutumia Pairing Code.
+              </p>
+            </div>
+          </div>
+          <div class="action-row top-gap">
+            <button type="button" class="btn btn-secondary" id="pub-refresh-btn">Refresh</button>
+            <button type="button" class="btn btn-secondary" id="pub-copy-link">Copy Link</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="public-footer">
+        <span>Ukishaunganisha, bot haizimi hata ukiwa offline — andika <code class="mono">.menu</code> kwenye WhatsApp.</span>
+        <a href="/">Owner Console →</a>
+      </footer>
+    </div>
+  </div>
+  <script src="/connect.js"></script>
+</body>
+</html>

@@ -158,10 +158,13 @@
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-title">Deployed URL</div>
-                    <div class="control-desc mono truncate" id="ov-deploy-url">Not configured yet</div>
+                    <div class="control-title">Public Connect Link (Watumiaji)</div>
+                    <div class="control-desc mono truncate" id="ov-deploy-url">/connect</div>
                   </div>
-                  <button type="button" class="btn btn-secondary" data-jump="pinger">Configure</button>
+                  <div class="action-row">
+                    <button type="button" class="btn btn-secondary" id="btn-copy-connect-url">Copy</button>
+                    <a href="/connect" target="_blank" rel="noopener" class="btn btn-secondary">Open</a>
+                  </div>
                 </div>
               </div>
             </div>
@@ -592,6 +595,13 @@
                   <div>
                     <div class="control-title">Auto-React Messages</div>
                     <div class="control-desc">Weka reaction kwenye ujumbe mpya.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-public-pairing" />
+                  <div>
+                    <div class="control-title">Public Connect Link (/connect)</div>
+                    <div class="control-desc">Ruhusu watumiaji wa kawaida kuunganisha bot kupitia link iliyo chini ya .menu.</div>
                   </div>
                 </label>
               </div>

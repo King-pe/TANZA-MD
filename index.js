@@ -14,7 +14,7 @@ function loadBaileys() {
 }
 
 const config = require('./config');
-const { handleCommand, buildMenuText, getMenuImagePayload } = require('./handlers');
+const { handleCommand, buildMenuText, getMenuImagePayload, getPublicConnectUrl } = require('./handlers');
 const {
   connectDB,
   isMongoReady,
@@ -53,6 +53,8 @@ const {
   startPinger,
   reschedulePinger,
   runKeepAliveCycle,
+  ensurePrimaryTarget,
+  getActivePrimaryUrl,
   addPingTarget,
   removePingTarget,
   getPingerStatus,
@@ -193,6 +195,51 @@ const BROWSER_PROFILE = ['Ubuntu', 'Chrome', '20.0.04'];
 const BROWSER_LABEL = 'Google Chrome (Ubuntu)';
 const waLogger = pino({ level: 'silent' });
 let wsHandshakeReady = false;
+let detectedPublicOrigin = config.deployedUrl || '';
+let waWatchdogTimer = null;
+
+function getPublicBaseUrl(settings = {}) {
+  if (settings?.deployedUrl) {
+    const normalized = config.normalizeOrigin(settings.deployedUrl);
+    if (normalized) return normalized;
+  }
+  return detectedPublicOrigin || config.deployedUrl || '';
+}
+
+function capturePublicOriginFromRequest(req) {
+  if (detectedPublicOrigin) return;
+  try {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    if (!rawHost) return;
+    const candidate = config.normalizeOrigin(`${rawProto}://${rawHost}`);
+    if (!candidate) return;
+    const check = validateExternalUrl(candidate);
+    if (!check.valid) return;
+    detectedPublicOrigin = candidate;
+    if (!IS_VERCEL_SERVERLESS) {
+      ensurePrimaryTarget(candidate);
+    }
+  } catch {
+    // ignore malformed headers
+  }
+}
+
+function ensureWaWatchdog() {
+  if (waWatchdogTimer || IS_VERCEL_SERVERLESS) return;
+  waWatchdogTimer = setInterval(() => {
+    try {
+      const wsState = client?.ws?.readyState;
+      const deadSocket = !client || wsState === 3 || (!isConnected && connectionStatus === 'close');
+      if (deadSocket && !reconnectTimer) {
+        console.log('♻️ Watchdog reconnecting WhatsApp session to stay online 24/7...');
+        startWhatsApp().catch((err) => console.warn('Watchdog reconnect error:', err.message));
+      }
+    } catch {
+      // ignore transient socket inspection error
+    }
+  }, 60000);
+}
 
 function clearSessionDir() {
   try {
@@ -382,6 +429,16 @@ async function startWhatsApp() {
         lastPairingCode = '';
         lastError = '';
         console.log(`✅ Tanza-MD WhatsApp connected as ${BROWSER_LABEL}`);
+        // Activate 24/7 auto keep-alive pings immediately upon linking
+        if (!IS_VERCEL_SERVERLESS) {
+          getSetting('global')
+            .then((settings) => {
+              const base = getPublicBaseUrl(settings);
+              if (base) ensurePrimaryTarget(base);
+              return runKeepAliveCycle();
+            })
+            .catch(() => {});
+        }
         try {
           const groups = await client.groupFetchAllParticipating();
           for (const groupJid of Object.keys(groups || {})) {
@@ -483,7 +540,7 @@ async function startWhatsApp() {
             const cmdName = commandBody.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() || '';
             const jidType = isGroup ? 'group' : remoteJid.endsWith('@lid') ? 'lid' : 'dm';
             console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} jidType=${jidType} type=${chatUpdate.type || 'unknown'}`);
-            await handleCommand(client, m, commandBody, matchedPrefix);
+            await handleCommand(client, m, commandBody, matchedPrefix, getPublicBaseUrl(globalSettings));
             continue;
           }
 
@@ -619,6 +676,7 @@ app.use(express.json({ limit: '2mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  capturePublicOriginFromRequest(req);
   next();
 });
 
@@ -949,7 +1007,9 @@ app.get('/api/overview', async (req, res) => {
       mode: globalSettings.mode,
       prefix: globalSettings.prefix,
       ownerNumberConfigured: Boolean(globalSettings.ownerNumber),
-      deployedUrl: globalSettings.deployedUrl || '',
+      deployedUrl: globalSettings.deployedUrl || detectedPublicOrigin || '',
+      connectUrl: getPublicConnectUrl(globalSettings, getPublicBaseUrl(globalSettings)),
+      publicPairingEnabled: globalSettings.publicPairingEnabled !== false,
       autoAiPrivate: Boolean(globalSettings.autoAiPrivate),
       antiKickEnabled: Boolean(globalSettings.antiKickEnabled),
       autoRejoinEnabled: Boolean(globalSettings.autoRejoinEnabled),
@@ -1002,20 +1062,39 @@ app.get('/api/whatsapp/status', (req, res) => {
   });
 });
 
-// Generate WhatsApp Pairing Code for phone number linking
-app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
-  const cleanPhone = config.normalizePhone(req.body?.phoneNumber || '');
+// Shared helper to generate a WhatsApp pairing code safely
+const publicPairRateMap = new Map();
+function checkPublicPairRateLimit(ip) {
+  const key = String(ip || 'unknown');
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxAttempts = 3;
+  const prev = (publicPairRateMap.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxAttempts) {
+    return { allowed: false, retryAfterSec: Math.ceil((windowMs - (now - prev[0])) / 1000) };
+  }
+  prev.push(now);
+  publicPairRateMap.set(key, prev);
+  if (publicPairRateMap.size > 500) {
+    const oldestKey = publicPairRateMap.keys().next().value;
+    publicPairRateMap.delete(oldestKey);
+  }
+  return { allowed: true };
+}
+
+async function generatePairingCodeForPhone(rawPhone) {
+  const cleanPhone = config.normalizePhone(rawPhone || '');
   if (!cleanPhone || cleanPhone.length < 9 || cleanPhone.length > 15) {
-    return res.status(400).json({
-      ok: false,
-      error: 'Weka namba sahihi ya simu (mfano: 255712345678).',
-    });
+    return { status: 400, payload: { ok: false, error: 'Weka namba sahihi ya simu (mfano: 255712345678).' } };
   }
   if (isConnected) {
-    return res.status(400).json({
-      ok: false,
-      error: 'Tanza-MD tayari imeunganishwa kwenye WhatsApp. Reset session kwanza ili kuunganisha namba nyingine.',
-    });
+    return {
+      status: 409,
+      payload: {
+        ok: false,
+        error: 'Tanza-MD tayari imeunganishwa kwenye WhatsApp. Mmiliki lazima afanye Reset Session kwanza ili kuunganisha namba nyingine.',
+      },
+    };
   }
 
   try {
@@ -1033,19 +1112,25 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
 
     const ready = await waitForPairingReady(20000);
     if (!ready || !client || typeof client.requestPairingCode !== 'function') {
-      return res.status(503).json({
-        ok: false,
-        error: lastError
-          ? `WhatsApp socket haijawa tayari: ${lastError}`
-          : 'Muunganisho wa WhatsApp unachukua muda mrefu. Bonyeza "Reset Session" kisha subiri QR ionekane halafu jaribu Pairing Code.',
-      });
+      return {
+        status: 503,
+        payload: {
+          ok: false,
+          error: lastError
+            ? `WhatsApp socket haijawa tayari: ${lastError}`
+            : 'Muunganisho wa WhatsApp unachukua muda mrefu. Subiri QR ionekane halafu jaribu Pairing Code.',
+        },
+      };
     }
 
     if (client.authState?.creds?.registered) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Session ya zamani bado ipo. Bonyeza "Reset Session" kwanza kisha jaribu tena.',
-      });
+      return {
+        status: 409,
+        payload: {
+          ok: false,
+          error: 'Session ya zamani bado ipo. Mmiliki afanye Reset Session kwanza kisha jaribu tena.',
+        },
+      };
     }
 
     console.log(`[WA PAIR] Requesting pairing code for ${cleanPhone.slice(0, 4)}***`);
@@ -1054,21 +1139,84 @@ app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
     lastPairingCode = formatted;
     lastPairingPhone = cleanPhone;
     lastError = '';
-    return res.json({
-      ok: true,
-      phoneNumber: cleanPhone,
-      pairingCode: formatted,
-      rawCode: code,
-      browserLabel: BROWSER_LABEL,
-    });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        phoneNumber: cleanPhone,
+        pairingCode: formatted,
+        rawCode: code,
+        browserLabel: BROWSER_LABEL,
+      },
+    };
   } catch (err) {
     console.warn('[WA PAIR] requestPairingCode failed:', err.message);
-    return res.status(502).json({
+    return {
+      status: 502,
+      payload: {
+        ok: false,
+        error: 'Imeshindwa kutengeneza pairing code. Hakikisha bot ipo kwenye host inayoishi muda mrefu (Render/Railway/VPS) kisha jaribu tena.',
+        details: err.message,
+      },
+    };
+  }
+}
+
+// Public user connect portal endpoints (/connect)
+app.get('/api/public/status', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const liveConn = getRealConnectionState();
+  const globalSettings = await getSetting('global');
+  const pinger = getPingerStatus();
+  const baseUrl = getPublicBaseUrl(globalSettings);
+  res.json({
+    ok: true,
+    botName: config.botName,
+    browserLabel: BROWSER_LABEL,
+    connected: liveConn.connected,
+    sessionLocked: liveConn.sessionLocked,
+    connectionStatus: liveConn.connectionStatus,
+    verifiedAt: liveConn.verifiedAt,
+    qrAvailable: !liveConn.connected && Boolean(currentQrDataUrl),
+    qrDataUrl: liveConn.connected ? null : currentQrDataUrl,
+    publicPairingEnabled: globalSettings.publicPairingEnabled !== false,
+    connectUrl: getPublicConnectUrl(globalSettings, baseUrl),
+    keepAlive: {
+      active: pinger.active,
+      totalPings: pinger.totalPings,
+      uptimeSeconds: pinger.uptimeSeconds,
+      lastPingAt: pinger.lastPingAt,
+      nextPingAt: pinger.nextPingAt,
+      primaryUrl: getActivePrimaryUrl(),
+    },
+    user: liveConn.user ? { name: liveConn.user.name } : null,
+  });
+});
+
+app.post('/api/public/pair', async (req, res) => {
+  const globalSettings = await getSetting('global');
+  if (globalSettings.publicPairingEnabled === false) {
+    return res.status(403).json({
       ok: false,
-      error: 'Imeshindwa kutengeneza pairing code. Hakikisha uko kwenye host inayoishi muda mrefu (Render/Railway/VPS) na bonyeza Reset Session kisha jaribu tena.',
-      details: err.message,
+      error: 'Uunganishaji wa umma umefungwa na mmiliki kwa sasa.',
     });
   }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+  const limit = checkPublicPairRateLimit(clientIp);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      ok: false,
+      error: `Maombi mengi mno. Subiri sekunde ${limit.retryAfterSec} kisha jaribu tena.`,
+    });
+  }
+  const result = await generatePairingCodeForPhone(req.body?.phoneNumber || '');
+  return res.status(result.status).json(result.payload);
+});
+
+// Generate WhatsApp Pairing Code for owner phone number linking
+app.post('/api/whatsapp/pair', requireOwnerAuth, async (req, res) => {
+  const result = await generatePairingCodeForPhone(req.body?.phoneNumber || '');
+  return res.status(result.status).json(result.payload);
 });
 
 app.post('/api/whatsapp/test-menu', requireOwnerAuth, async (req, res) => {
@@ -1083,7 +1231,7 @@ app.post('/api/whatsapp/test-menu', requireOwnerAuth, async (req, res) => {
     const globalSettings = await getSetting('global');
     const prefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
     const selfJid = `${getBareNumber(client.user.id)}@s.whatsapp.net`;
-    const menuText = buildMenuText(globalSettings, prefix, client.user.name || config.botName);
+    const menuText = buildMenuText(globalSettings, prefix, client.user.name || config.botName, getPublicBaseUrl(globalSettings));
     const imageBuffer = getMenuImagePayload();
     if (imageBuffer) {
       try {
@@ -1146,7 +1294,9 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       prefix: settings.prefix,
       ownerNumber: settings.ownerNumber || '',
       deployedUrl: settings.deployedUrl || '',
+      connectUrl: getPublicConnectUrl(settings, getPublicBaseUrl(settings)),
       pingIntervalMs: settings.pingIntervalMs,
+      publicPairingEnabled: settings.publicPairingEnabled !== false,
       react: Boolean(settings.react),
       statusview: Boolean(settings.statusview),
       statuscomment: Boolean(settings.statuscomment),
@@ -1187,16 +1337,8 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
         return res.status(400).json({ ok: false, error: `Deploy URL sio sahihi: ${check.error}` });
       }
       updates.deployedUrl = check.url;
-      addPingTarget({
-        id: 'primary-deploy',
-        label: 'Primary Deployment URL',
-        url: check.url,
-        enabled: true,
-        lastStatus: null,
-        lastLatencyMs: null,
-        lastOk: null,
-        lastCheckedAt: null,
-      });
+      detectedPublicOrigin = config.normalizeOrigin(check.url) || detectedPublicOrigin;
+      ensurePrimaryTarget(check.url);
     }
   }
   if (typeof body.pingIntervalMs === 'number' && Number.isFinite(body.pingIntervalMs)) {
@@ -1205,6 +1347,7 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
   }
 
   for (const flag of [
+    'publicPairingEnabled',
     'react',
     'statusview',
     'statuscomment',
@@ -1347,9 +1490,14 @@ app.post('/api/tanza-ai/test', requireOwnerAuth, async (req, res) => {
   return res.status(result.ok ? 200 : result.status || 502).json(result);
 });
 
+// Dedicated public user connect page (link shown under .menu)
+app.get('/connect', (req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'connect.html'));
+});
+
 // Legacy route redirect
 app.get('/qr', (req, res) => {
-  res.redirect('/#connect');
+  res.redirect('/connect');
 });
 
 app.get('/status', (req, res) => {
@@ -1376,7 +1524,8 @@ async function bootstrapServices() {
   bootstrapped = true;
   await connectDB();
   if (!IS_VERCEL_SERVERLESS) {
-    await startPinger();
+    await startPinger(detectedPublicOrigin);
+    ensureWaWatchdog();
     startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
   }
 }
