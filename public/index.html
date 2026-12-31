@@ -575,6 +575,18 @@
                 <span class="field-label">Status Auto-Reply Text</span>
                 <input type="text" id="set-status-reply" placeholder="Tanza-MD: Status nzuri sana!" />
               </label>
+              <label class="field">
+                <span class="field-label">Official WhatsApp Group Invite Link (Auto-Join &amp; Welcome Button)</span>
+                <input type="url" id="set-official-group-invite" placeholder="https://chat.whatsapp.com/XXXXXXXXXXXX" />
+              </label>
+              <label class="field">
+                <span class="field-label">Official Group JID (Optional — auto-saved on join)</span>
+                <input type="text" id="set-official-group-jid" placeholder="120363xxxxxxxx@g.us" />
+              </label>
+              <label class="field">
+                <span class="field-label">Custom Welcome Greeting (without .menu)</span>
+                <input type="text" id="set-welcome-text" placeholder="Karibu sana kwenye familia ya Tanza-MD!" />
+              </label>
               <div class="toggle-grid">
                 <label class="toggle-card">
                   <input type="checkbox" id="set-statusview" />
@@ -593,8 +605,29 @@
                 <label class="toggle-card">
                   <input type="checkbox" id="set-react" />
                   <div>
-                    <div class="control-title">Auto-React Messages</div>
-                    <div class="control-desc">Weka reaction kwenye ujumbe mpya.</div>
+                    <div class="control-title">Auto-React Private (DM)</div>
+                    <div class="control-desc">Weka reaction kwenye DM (sio groups nyingine).</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-auto-join-official" />
+                  <div>
+                    <div class="control-title">Auto-Join Official Group</div>
+                    <div class="control-desc">Kila user anayeunganisha bot ajiunge na group letu moja kwa moja.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-auto-react-official" />
+                  <div>
+                    <div class="control-title">Auto-React Official Group Only</div>
+                    <div class="control-desc">Toa emoji react kwenye kila post ya group letu rasmi pekee.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-welcome-enabled" />
+                  <div>
+                    <div class="control-title">Welcome Card (No .menu)</div>
+                    <div class="control-desc">Karibisha wanachama wapya na link ya group bila kufichua .menu.</div>
                   </div>
                 </label>
                 <label class="toggle-card">

@@ -22,6 +22,13 @@ const SettingSchema = new mongoose.Schema({
   warningLimit: { type: Number, default: 2 },
   bannedWords: { type: [String], default: [] },
   pairedAiUsers: { type: [String], default: [] },
+  officialGroupInvite: { type: String, default: '' },
+  officialGroupJid: { type: String, default: '' },
+  autoJoinOfficialGroup: { type: Boolean, default: true },
+  autoReactOfficialGroup: { type: Boolean, default: true },
+  welcomeEnabled: { type: Boolean, default: true },
+  welcomeText: { type: String, default: '' },
+  bannedGroups: { type: [String], default: [] },
 });
 
 const SessionSchema = new mongoose.Schema({
@@ -34,6 +41,7 @@ const UserSchema = new mongoose.Schema({
   joinedAt: { type: Date, default: Date.now },
   premiumUntil: { type: Date },
   isTrialUsed: { type: Boolean, default: false },
+  coins: { type: Number, default: 5 },
   warnings: { type: Number, default: 0 },
   banned: { type: Boolean, default: false },
   banReason: { type: String, default: '' },
@@ -46,8 +54,25 @@ const UserSchema = new mongoose.Schema({
   },
 });
 
+const PaymentOrderSchema = new mongoose.Schema({
+  id: { type: String, required: true, unique: true },
+  ablinerId: { type: String, default: '' },
+  userJid: { type: String, required: true },
+  replyJid: { type: String, default: '' },
+  phone: { type: String, required: true },
+  currency: { type: String, default: 'TZS' },
+  amount: { type: Number, required: true },
+  coins: { type: Number, required: true },
+  status: { type: String, enum: ['pending', 'completed', 'failed'], default: 'pending' },
+  credited: { type: Boolean, default: false },
+  error: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  completedAt: { type: Date, default: null },
+});
+
 const Setting = mongoose.models.Setting || mongoose.model('Setting', SettingSchema);
 const Session = mongoose.models.Session || mongoose.model('Session', SessionSchema);
 const User = mongoose.models.User || mongoose.model('User', UserSchema);
+const PaymentOrder = mongoose.models.PaymentOrder || mongoose.model('PaymentOrder', PaymentOrderSchema);
 
-module.exports = { Setting, Session, User };
+module.exports = { Setting, Session, User, PaymentOrder };

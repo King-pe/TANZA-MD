@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('../config');
-const { Setting, User, Session } = require('./schema');
+const { Setting, User, Session, PaymentOrder } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
@@ -9,6 +9,7 @@ let mongoConnected = false;
 // In-memory store ensures instant boot and full functionality without external MongoDB
 const memorySettings = new Map();
 const memoryUsers = new Map();
+const memoryPaymentOrders = new Map();
 const memoryGroupGuards = new Map();
 const memoryPingTargets = [];
 const memoryPingHistory = [];
@@ -52,6 +53,13 @@ function createDefaultGlobalSetting() {
     bannedWords: [...DEFAULT_BANNED_WORDS],
     pairedAiUsers: [],
     allowOwnerBypassProtection: false,
+    officialGroupInvite: (process.env.OFFICIAL_GROUP_INVITE || '').trim(),
+    officialGroupJid: (process.env.OFFICIAL_GROUP_JID || '').trim(),
+    autoJoinOfficialGroup: true,
+    autoReactOfficialGroup: true,
+    welcomeEnabled: true,
+    welcomeText: '',
+    bannedGroups: [],
   };
 }
 
@@ -73,6 +81,7 @@ function createDefaultUser(jid) {
     joinedAt: new Date(),
     premiumUntil: trialExpiry,
     isTrialUsed: true,
+    coins: 5,
     warnings: 0,
     banned: false,
     banReason: '',
@@ -370,6 +379,168 @@ async function clearSessionBackup(sessionId) {
   }
 }
 
+async function listBannedGroups() {
+  const settings = await getSetting('global');
+  return Array.isArray(settings.bannedGroups) ? settings.bannedGroups : [];
+}
+
+async function isGroupBanned(groupJid) {
+  if (!groupJid) return false;
+  const list = await listBannedGroups();
+  return list.includes(String(groupJid).trim());
+}
+
+async function banGroup(groupJid) {
+  const clean = String(groupJid || '').trim();
+  if (!clean.endsWith('@g.us')) return { ok: false, error: 'JID ya group si sahihi (lazima iishie na @g.us).' };
+  const list = await listBannedGroups();
+  if (!list.includes(clean)) {
+    list.push(clean);
+    await updateSetting('global', { bannedGroups: list });
+  }
+  return { ok: true, groupJid: clean, total: list.length };
+}
+
+async function unbanGroup(groupJid) {
+  const clean = String(groupJid || '').trim();
+  const list = await listBannedGroups();
+  const next = list.filter((g) => g !== clean);
+  if (next.length !== list.length) {
+    await updateSetting('global', { bannedGroups: next });
+  }
+  return { ok: true, groupJid: clean, removed: next.length !== list.length, total: next.length };
+}
+
+async function getUserCoins(jid) {
+  const user = await getUser(jid);
+  const val = Number(user.coins);
+  return Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0;
+}
+
+async function addUserCoins(jid, amount) {
+  const delta = Math.max(0, Math.floor(Number(amount) || 0));
+  const current = await getUserCoins(jid);
+  const next = current + delta;
+  await updateUser(jid, { coins: next });
+  return next;
+}
+
+async function deductUserCoin(jid, cost = 1) {
+  const take = Math.max(1, Math.floor(Number(cost) || 1));
+  const current = await getUserCoins(jid);
+  if (current < take) {
+    return { ok: false, remaining: current };
+  }
+  const next = current - take;
+  await updateUser(jid, { coins: next });
+  return { ok: true, remaining: next };
+}
+
+async function createPaymentOrder(order) {
+  const doc = {
+    id: String(order.id),
+    ablinerId: String(order.ablinerId || ''),
+    userJid: String(order.userJid),
+    replyJid: String(order.replyJid || order.userJid),
+    phone: String(order.phone),
+    currency: String(order.currency || 'TZS'),
+    amount: Math.floor(Number(order.amount) || 0),
+    coins: Math.floor(Number(order.coins) || 0),
+    status: 'pending',
+    credited: false,
+    error: '',
+    createdAt: new Date(),
+    completedAt: null,
+  };
+  memoryPaymentOrders.set(doc.id, doc);
+  if (isMongoReady()) {
+    try {
+      await PaymentOrder.create(doc);
+    } catch (err) {
+      console.warn('PaymentOrder create fallback to memory:', err.message);
+    }
+  }
+  return doc;
+}
+
+async function getPaymentOrder(idOrRef) {
+  const key = String(idOrRef || '').trim();
+  if (!key) return null;
+  if (memoryPaymentOrders.has(key)) return memoryPaymentOrders.get(key);
+  for (const order of memoryPaymentOrders.values()) {
+    if (order.ablinerId && order.ablinerId === key) return order;
+  }
+  if (isMongoReady()) {
+    try {
+      const found = await PaymentOrder.findOne({
+        $or: [{ id: key }, { ablinerId: key }],
+      }).lean();
+      if (found) {
+        memoryPaymentOrders.set(found.id, found);
+        return found;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function markOrderCompletedAndCredit(idOrRef) {
+  const order = await getPaymentOrder(idOrRef);
+  if (!order) return { ok: false, notFound: true };
+  if (order.credited) {
+    return { ok: true, alreadyCredited: true, order };
+  }
+
+  // Lock credited flag first (atomic in MongoDB when available)
+  if (isMongoReady()) {
+    try {
+      const updated = await PaymentOrder.findOneAndUpdate(
+        { id: order.id, credited: false },
+        { status: 'completed', credited: true, completedAt: new Date() },
+        { new: true }
+      ).lean();
+      if (!updated) {
+        const existing = await PaymentOrder.findOne({ id: order.id }).lean();
+        return { ok: true, alreadyCredited: true, order: existing || order };
+      }
+      memoryPaymentOrders.set(order.id, updated);
+      const newBalance = await addUserCoins(updated.userJid, updated.coins);
+      return { ok: true, alreadyCredited: false, order: updated, newBalance };
+    } catch (err) {
+      console.warn('PaymentOrder complete fallback to memory:', err.message);
+    }
+  }
+
+  const memOrder = memoryPaymentOrders.get(order.id) || order;
+  if (memOrder.credited) {
+    return { ok: true, alreadyCredited: true, order: memOrder };
+  }
+  memOrder.status = 'completed';
+  memOrder.credited = true;
+  memOrder.completedAt = new Date();
+  memoryPaymentOrders.set(order.id, memOrder);
+  const newBalance = await addUserCoins(memOrder.userJid, memOrder.coins);
+  return { ok: true, alreadyCredited: false, order: memOrder, newBalance };
+}
+
+async function markOrderFailed(idOrRef, reason = '') {
+  const order = await getPaymentOrder(idOrRef);
+  if (!order || order.credited) return order;
+  order.status = 'failed';
+  order.error = String(reason || '').slice(0, 200);
+  order.completedAt = new Date();
+  memoryPaymentOrders.set(order.id, order);
+  if (isMongoReady()) {
+    try {
+      await PaymentOrder.findOneAndUpdate(
+        { id: order.id, credited: false },
+        { status: 'failed', error: order.error, completedAt: order.completedAt }
+      );
+    } catch {}
+  }
+  return order;
+}
+
 module.exports = {
   connectDB,
   isMongoReady,
@@ -377,6 +548,13 @@ module.exports = {
   updateSetting,
   getUser,
   updateUser,
+  getUserCoins,
+  addUserCoins,
+  deductUserCoin,
+  createPaymentOrder,
+  getPaymentOrder,
+  markOrderCompletedAndCredit,
+  markOrderFailed,
   listBannedUsers,
   getGroupGuard,
   updateGroupGuard,
@@ -387,6 +565,10 @@ module.exports = {
   isPairedAiUser,
   addPairedAiUser,
   removePairedAiUser,
+  listBannedGroups,
+  isGroupBanned,
+  banGroup,
+  unbanGroup,
   getPingTargets,
   addPingTarget,
   removePingTarget,

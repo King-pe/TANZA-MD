@@ -18,7 +18,27 @@ const {
   isPairedAiUser,
   addPairedAiUser,
   removePairedAiUser,
+  listBannedGroups,
+  isGroupBanned,
+  banGroup,
+  unbanGroup,
+  getUserCoins,
+  addUserCoins,
+  deductUserCoin,
+  createPaymentOrder,
+  getPaymentOrder,
+  markOrderCompletedAndCredit,
+  markOrderFailed,
 } = require('./database/db');
+const {
+  COIN_PACKAGES,
+  getAblinerConfigStatus,
+  resolveCoinPackage,
+  normalizeMobileMoneyPhone,
+  buildCoinPromptText,
+  createMobileMoneyDeposit,
+  checkTransactionStatus,
+} = require('./lib/abliner');
 const {
   getBareNumber,
   toJid,
@@ -97,86 +117,179 @@ function getPublicConnectUrl(globalSettings = {}, fallbackBaseUrl = '') {
   return '';
 }
 
-function buildMenuText(globalSettings, prefix = '.', pushName = '', runtimeBaseUrl = '') {
+function extractInviteCode(rawLink) {
+  const clean = String(rawLink || '').trim();
+  if (!clean) return '';
+  const match = clean.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{10,40})/i);
+  if (match) return match[1];
+  if (/^[A-Za-z0-9_-]{16,40}$/.test(clean)) return clean;
+  return '';
+}
+
+function normalizeOfficialGroupUrl(rawLink) {
+  const code = extractInviteCode(rawLink);
+  return code ? `https://chat.whatsapp.com/${code}` : '';
+}
+
+function getMonthGreeting() {
+  try {
+    const month = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Dar_es_Salaam',
+      month: 'long',
+    }).format(new Date());
+    return `Happy ${month}! Wishing you peace & success.`;
+  } catch {
+    return 'Karibu kwenye Tanza-MD!';
+  }
+}
+
+const MENU_CATEGORIES = [
+  {
+    key: 'general',
+    icon: '🌐',
+    label: 'GENERAL',
+    commands: ['botstatus', 'coins', 'getcoin', 'help', 'menu', 'ping', 'private', 'public', 'qrcode', 'translate', 'walink'],
+  },
+  {
+    key: 'ai',
+    icon: '🤖',
+    label: 'AI & CHAT',
+    commands: ['ai', 'aigroup', 'code', 'image', 'pair', 'paired', 'powerful', 'shield', 'shieldlog', 'tanza', 'unpair', 'voice'],
+  },
+  {
+    key: 'media',
+    icon: '📥',
+    label: 'DOWNLOADERS & MEDIA',
+    commands: ['play', 'song', 'tiktok', 'tt'],
+  },
+  {
+    key: 'group',
+    icon: '👥',
+    label: 'GROUP',
+    commands: ['add', 'close', 'demote', 'groupdesc', 'groupinfo', 'groupname', 'kick', 'link', 'open', 'promote', 'resetlink', 'tagall', 'welcome'],
+  },
+  {
+    key: 'protection',
+    icon: '🛡️',
+    label: 'PROTECTION',
+    commands: ['antiguard', 'apologies', 'approve', 'autorejoin', 'ban', 'bangroup', 'banned', 'bannedgroups', 'lockdown', 'unban', 'unbangroup'],
+  },
+  {
+    key: 'settings',
+    icon: '⚙️',
+    label: 'SETTINGS',
+    commands: ['addcoins', 'autochannelreact', 'autojoin', 'join', 'react', 'setofficialgroup', 'setowner', 'setreactchannel', 'setstatusreply', 'statuscomment', 'statusview'],
+  },
+];
+
+function getTotalMenuCommands() {
+  return MENU_CATEGORIES.reduce((sum, cat) => sum + cat.commands.length, 0);
+}
+
+function buildMenuText(globalSettings, prefix = '.', pushName = '', runtimeBaseUrl = '', categoryFilter = '') {
   const modeLabel = globalSettings.mode === 'public' ? 'PUBLIC' : 'PRIVATE';
-  const aiPrivateLabel = globalSettings.autoAiPrivate ? 'ON' : 'OFF';
-  const guardLabel = globalSettings.antiKickEnabled ? 'ON' : 'OFF';
   const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl);
   const displayName = String(pushName || config.botName || 'Owner').trim().slice(0, 32);
-  const totalCmds = 40;
+  const totalCmds = getTotalMenuCommands();
+  const normalizedFilter = String(categoryFilter || '').trim().toLowerCase();
 
-  const footerLines = connectUrl
-    ? [
-        `╭── 『 *UNGANISHA BOT & KEEP-ALIVE* 』`,
-        `│ 🔗 Connect Link: ${connectUrl}`,
-        `│ 🟢 Auto-Ping 24/7: *ACTIVE*`,
-        `╰────────────────────`,
-      ]
-    : [
-        `╭── 『 *UNGANISHA BOT & KEEP-ALIVE* 』`,
-        `│ 🔗 Connect Link: /connect`,
-        `│ 🟢 Auto-Ping 24/7: *ACTIVE*`,
-        `╰────────────────────`,
-      ];
+  let selectedCategories = MENU_CATEGORIES;
+  if (normalizedFilter) {
+    const matched = MENU_CATEGORIES.filter(
+      (c) => c.key === normalizedFilter || c.label.toLowerCase().includes(normalizedFilter)
+    );
+    if (matched.length > 0) {
+      selectedCategories = matched;
+    }
+  }
+
+  const lines = [
+    `╭───────────────────────────╮`,
+    `│  ⚡ *TANZA-MD V2*`,
+    `│  _Small Name. Smart Power._`,
+    `├───────────────────────────┤`,
+    `🌅 Hey — *${displayName}*`,
+    `🎉 ${getMonthGreeting()}`,
+    `🕒 ${formatNowEat()}   ⏱ ${formatUptimeShort(process.uptime())}`,
+    `📦 ${totalCmds} cmds  ·  🔤 ${prefix}  ·  ${modeLabel}`,
+    `├───────────────────────────┤`,
+  ];
+
+  for (const cat of selectedCategories) {
+    lines.push('');
+    lines.push(`╭─ ${cat.icon} 『 *${cat.label}  ·  ${cat.commands.length}* 』`);
+    for (const cmd of cat.commands) {
+      lines.push(`┆ ${prefix}${cmd}`);
+    }
+    lines.push(`╰─────────────────`);
+  }
+
+  lines.push('');
+  lines.push(`├───────────────────────────┤`);
+  lines.push(`💡 ${prefix}menu <category>  ·  💡 ${prefix}ping`);
+  if (connectUrl) {
+    lines.push(`🔗 Connect: ${connectUrl}`);
+  }
+  lines.push(`🟢 Auto-Ping 24/7: *ACTIVE*`);
+  lines.push(`⚡ powered by Tanza-MD`);
+  lines.push(`╰───────────────────────────╯`);
+
+  return lines.join('\n');
+}
+
+function buildOfficialReactCard(globalSettings, prefix = '.') {
+  const isActive = globalSettings.autoReactOfficialGroup !== false;
+  const targetJid = String(globalSettings.officialGroupJid || '').trim();
+  const inviteUrl = normalizeOfficialGroupUrl(globalSettings.officialGroupInvite || '');
+  const nowStr = formatNowEat();
 
   return [
-    `╭────────────────────────╮`,
-    `│  ⚡ *TANZA-MD V2*`,
-    `│  _Smart Power · Swahili AI_`,
-    `├────────────────────────┤`,
-    `│ Hey — *${displayName}*`,
-    `│ Date: ${formatNowEat()}`,
-    `│ Uptime: *${formatUptimeShort(process.uptime())}*`,
-    `│ Mode: *${modeLabel}* | Prefix: *${prefix}*`,
-    `│ Cmds: *${totalCmds}* | Guard: *${guardLabel}* | AI PM: *${aiPrivateLabel}*`,
-    `╰────────────────────────╯`,
-    ``,
-    `╭── 『 *OWNER & ACCESS* 』`,
-    `│ ${prefix}public — Washa mode ya umma`,
-    `│ ${prefix}private — Funga kwa mmiliki tu`,
-    `│ ${prefix}antiguard on|off — Anti-kick`,
-    `│ ${prefix}autorejoin on|off — Auto-rejoin`,
-    `│ ${prefix}aigroup on|off — AI kwenye group`,
-    `│ ${prefix}lockdown off — Ondoa lockdown`,
-    `│ ${prefix}ban @user <sababu> — Funga user`,
-    `│ ${prefix}unban <namba> — Fungua user`,
-    `│ ${prefix}approve <namba> — Rudisha admin`,
-    `│ ${prefix}banned | ${prefix}apologies`,
-    `│ ${prefix}pair <namba|@user> — Shirikisha AI`,
-    `│ ${prefix}unpair <namba|@user> | ${prefix}paired`,
-    `│ ${prefix}setowner <namba> — Badili mmiliki`,
-    `╰────────────────────`,
-    ``,
-    `╭── 『 *TANZA-AI (11 APIs)* 』`,
-    `│ ${prefix}ai <swali> — Text AI (SW/EN)`,
-    `│ ${prefix}powerful <swali> — Deep Reasoning`,
-    `│ ${prefix}voice <maandishi> — Text to Voice`,
-    `│ ${prefix}translate <lugha> <ujumbe>`,
-    `│ ${prefix}code <lugha> <maelezo>`,
-    `│ ${prefix}image <maelezo> — Vector studio`,
-    `│ ${prefix}shield <payload> — Security scan`,
-    `│ ${prefix}shieldlog — Live shield stream`,
-    `╰────────────────────`,
-    ``,
-    `╭── 『 *GROUP MANAGEMENT* 』`,
-    `│ ${prefix}kick @user | ${prefix}add <namba>`,
-    `│ ${prefix}promote @user | ${prefix}demote @user`,
-    `│ ${prefix}open | ${prefix}close | ${prefix}tagall`,
-    `│ ${prefix}groupinfo | ${prefix}link | ${prefix}resetlink`,
-    `│ ${prefix}groupname <jina> | ${prefix}groupdesc <txt>`,
-    `╰────────────────────`,
-    ``,
-    `╭── 『 *MEDIA & UTILITY* 』`,
-    `│ ${prefix}play <wimbo> — YouTube audio`,
-    `│ ${prefix}tiktok <link> — TikTok video`,
-    `│ ${prefix}react on|off | ${prefix}statusview on|off`,
-    `│ ${prefix}statuscomment on|off | ${prefix}setstatusreply`,
-    `│ ${prefix}walink <namba> <ujumbe>`,
-    `│ ${prefix}ping | ${prefix}botstatus | ${prefix}menu`,
-    `╰────────────────────`,
-    ``,
-    ...footerLines,
+    `┌─ 『 *TANZA-MD* 』`,
+    `│ 📅 ${nowStr}`,
+    `├───────────────────────────`,
+    `│ ❖ *OFFICIAL GROUP REACTION*`,
+    `│ ${isActive ? '✅ Automatic (ON)' : '⏸️ Paused (OFF)'}`,
+    `│`,
+    `│ Kila post kwenye *group letu rasmi pekee*`,
+    `│ inapata reaction ya emoji moja kwa moja`,
+    `│ bila kuweka reaction kwenye groups nyingine.`,
+    `│`,
+    `│ Target Group: ${targetJid ? `\`${targetJid}\`` : '_Bado halijawekwa_'}`,
+    inviteUrl ? `│ Invite: ${inviteUrl}` : `│ Tumia: *${prefix}setofficialgroup <link>*`,
+    `│ Badili: *${prefix}autochannelreact on|off*`,
+    `└─ _TANZA-MD V2_`,
   ].join('\n');
+}
+
+function buildWelcomeMessage(userNum, groupName, globalSettings = {}) {
+  const inviteUrl = normalizeOfficialGroupUrl(globalSettings.officialGroupInvite || '');
+  const customGreeting = String(globalSettings.welcomeText || '').trim();
+  const safeGroup = String(groupName || 'Official Community').trim();
+
+  const lines = [
+    `╭───────────────────────────╮`,
+    `│  ✨ *KARIBU SANA*`,
+    `╰───────────────────────────╯`,
+    ``,
+    `Habari @${userNum},`,
+    customGreeting || `Karibu sana kwenye *${safeGroup}*! Tunafurahi kuwa nawe katika familia yetu.`,
+    ``,
+    `📌 *Miongozo Mfupi:*`,
+    `┆ Heshimu kila mwanachama`,
+    `┆ Epuka spam na link zisizo na ruhusa`,
+    `┆ Shiriki kwa adabu na upendo`,
+  ];
+
+  if (inviteUrl) {
+    lines.push(``);
+    lines.push(`╭─ 🔗 『 *JIUNGE NA GROUP LETU* 』`);
+    lines.push(`┆ ${inviteUrl}`);
+    lines.push(`╰─────────────────`);
+  }
+
+  lines.push(``);
+  lines.push(`_— ${config.botName} Community_`);
+  return lines.join('\n');
 }
 
 async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
@@ -211,17 +324,23 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
   };
 
   // Commands allowed for paired AI users even when bot is in Private Mode
-  const pairedAllowedCommands = ['menu', 'help', 'ping', 'ai', 'tanza', 'powerful', 'voice', 'translate', 'code', 'image'];
+  const pairedAllowedCommands = ['menu', 'help', 'ping', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'ai', 'tanza', 'powerful', 'voice', 'translate', 'code', 'image'];
+  const coinAlwaysAllowed = ['menu', 'help', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup'];
 
-  // Enforce Public / Private Mode (.menu and .help always work; paired users can use Tanza-AI commands)
+  // Enforce Public / Private Mode (.menu, .help, .coins, .getcoin always work; paired users can use Tanza-AI commands)
   if (globalSettings.mode === 'private' && !senderIsOwner) {
     const canUsePaired = senderIsPaired && pairedAllowedCommands.includes(command);
-    if (!canUsePaired && command !== 'menu' && command !== 'help') {
+    if (!canUsePaired && !coinAlwaysAllowed.includes(command)) {
       if (!isGroup) {
         await reply('Tanza-MD ipo kwenye *PRIVATE MODE*. Mmiliki wa bot pekee ndiye anayeweza kutumia amri sasa hivi.');
       }
       return;
     }
+  }
+
+  // Enforce internal banned group lock (non-owners cannot run bot commands inside banned groups)
+  if (isGroup && !senderIsOwner && (await isGroupBanned(from))) {
+    return;
   }
 
   // Enforce banned user restriction
@@ -232,6 +351,22 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
     );
     return;
   }
+
+  const requireAiCoin = async () => {
+    if (senderIsOwner) return true;
+    const balance = await getUserCoins(sender);
+    if (balance <= 0) {
+      await reply(buildCoinPromptText(prefix, balance));
+      return false;
+    }
+    return true;
+  };
+
+  const spendAiCoin = async () => {
+    if (senderIsOwner) return null;
+    const result = await deductUserCoin(sender, 1);
+    return result.remaining;
+  };
 
   const requireOwner = async () => {
     if (!senderIsOwner) {
@@ -261,7 +396,8 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
     case 'menu':
     case 'help': {
       const pushName = m.pushName || sock.user?.name || config.botName;
-      const menuText = buildMenuText(globalSettings, prefix, pushName, runtimeBaseUrl);
+      const categoryFilter = args[0] || '';
+      const menuText = buildMenuText(globalSettings, prefix, pushName, runtimeBaseUrl, categoryFilter);
       const imageBuffer = getMenuImagePayload();
       const sendTargets = targetFallbackJid ? [from, targetFallbackJid] : [from];
       let sentOk = false;
@@ -521,26 +657,33 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
     case 'ai':
     case 'tanza': {
       if (!args.length) return reply(`Tumia: ${prefix}ai swali lako`);
+      if (!(await requireAiCoin())) return;
       await reply('Tanza-AI inafikiria...');
       const res = await askTextAI(args.join(' '));
       if (!res.ok) return reply(`Hitilafu ya Tanza-AI: ${res.error}`);
       const answer = res.data?.response || JSON.stringify(res.data);
-      const coins = res.data?.billing?.coins_remaining;
-      await reply(answer + (typeof coins === 'number' ? `\n\n_Coins zilizobaki: ${coins}_` : ''));
+      const remaining = await spendAiCoin();
+      await reply(answer + (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : ''));
       break;
     }
 
     case 'powerful': {
       if (!args.length) return reply(`Tumia: ${prefix}powerful swali lako la kina`);
+      if (!(await requireAiCoin())) return;
       await reply('Tanza-AI Powerful inachambua...');
       const res = await askPowerfulAI(args.join(' '));
       if (!res.ok) return reply(`Hitilafu: ${res.error}`);
-      await reply(res.data?.response || JSON.stringify(res.data));
+      const remaining = await spendAiCoin();
+      await reply(
+        (res.data?.response || JSON.stringify(res.data)) +
+          (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : '')
+      );
       break;
     }
 
     case 'voice': {
       if (!args.length) return reply(`Tumia: ${prefix}voice maandishi ya kubadili kuwa sauti`);
+      if (!(await requireAiCoin())) return;
       await reply('Inatengeneza sauti...');
       const res = await textToVoice(args.join(' '), 'sw-TZ', 'Kore');
       if (!res.ok) return reply(`Hitilafu: ${res.error}`);
@@ -552,6 +695,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
         { audio: audioBuffer, mimetype: res.data?.mime_type || 'audio/wav', ptt: false },
         { quoted: m }
       );
+      await spendAiCoin();
       break;
     }
 
@@ -561,9 +705,14 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
       if (!targetLang || !textToTranslate) {
         return reply(`Tumia: ${prefix}translate en Habari yako Tanzania`);
       }
+      if (!(await requireAiCoin())) return;
       const res = await translateText(textToTranslate, targetLang, 'auto');
       if (!res.ok) return reply(`Hitilafu: ${res.error}`);
-      await reply(res.data?.translated_text || JSON.stringify(res.data));
+      const remaining = await spendAiCoin();
+      await reply(
+        (res.data?.translated_text || JSON.stringify(res.data)) +
+          (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : '')
+      );
       break;
     }
 
@@ -571,20 +720,26 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
       const lang = args[0] || 'typescript';
       const prompt = args.slice(1).join(' ');
       if (!prompt) return reply(`Tumia: ${prefix}code typescript function ya kuhesabu kodi`);
+      if (!(await requireAiCoin())) return;
       const res = await generateCode(prompt, lang);
       if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      const remaining = await spendAiCoin();
       await reply(
-        `*Code (${res.data?.language || lang})*\n\`\`\`${lang}\n${res.data?.code || ''}\n\`\`\`\n${res.data?.explanation || ''}`
+        `*Code (${res.data?.language || lang})*\n\`\`\`${lang}\n${res.data?.code || ''}\n\`\`\`\n${res.data?.explanation || ''}` +
+          (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : '')
       );
       break;
     }
 
     case 'image': {
       if (!args.length) return reply(`Tumia: ${prefix}image Kilimanjaro at sunrise`);
+      if (!(await requireAiCoin())) return;
       const res = await generateVectorImage(args.join(' '));
       if (!res.ok) return reply(`Hitilafu: ${res.error}`);
+      const remaining = await spendAiCoin();
       await reply(
-        `*Tanza-AI Vector Blueprint*\n${res.data?.refined_prompt || ''}\n\nMode: ${res.data?.mode || 'vector_blueprint'}`
+        `*Tanza-AI Vector Blueprint*\n${res.data?.refined_prompt || ''}\n\nMode: ${res.data?.mode || 'vector_blueprint'}` +
+          (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : '')
       );
       break;
     }
@@ -838,6 +993,298 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
       break;
     }
 
+    case 'bangroup':
+    case 'groupban': {
+      if (!(await requireOwner())) return;
+      const targetGroupJid = args[0]?.endsWith('@g.us') ? args[0].trim() : isGroup ? from : '';
+      if (!targetGroupJid) {
+        return reply(`Tumia ndani ya group au andika: ${prefix}bangroup 120363xxxx@g.us`);
+      }
+      const res = await banGroup(targetGroupJid);
+      if (!res.ok) return reply(res.error);
+      await reply(
+        `🔒 *Group Imezuiwa (Internal Bot Ban)*\n` +
+        `Target: \`${res.groupJid}\`\n` +
+        `Hali: Watumiaji wa kawaida hawawezi kutumia amri za bot kwenye group hili.\n` +
+        `Kuondoa: *${prefix}unbangroup ${res.groupJid}*`
+      );
+      break;
+    }
+
+    case 'unbangroup':
+    case 'groupunban': {
+      if (!(await requireOwner())) return;
+      const targetGroupJid = args[0]?.endsWith('@g.us') ? args[0].trim() : isGroup ? from : '';
+      if (!targetGroupJid) {
+        return reply(`Tumia ndani ya group au andika: ${prefix}unbangroup 120363xxxx@g.us`);
+      }
+      const res = await unbanGroup(targetGroupJid);
+      await reply(
+        res.removed
+          ? `✅ Group \`${res.groupJid}\` imefunguliwa. Sasa inaweza kutumia Tanza-MD tena.`
+          : `Group \`${res.groupJid}\` haikuwa kwenye orodha ya zilizozuiwa.`
+      );
+      break;
+    }
+
+    case 'bannedgroups': {
+      if (!(await requireOwner())) return;
+      const list = await listBannedGroups();
+      if (!list.length) return reply('Hakuna group lililozuiwa kwa sasa.');
+      await reply(`*Groups Zilizozuiwa (${list.length}):*\n` + list.map((g, i) => `${i + 1}. \`${g}\``).join('\n'));
+      break;
+    }
+
+    case 'setofficialgroup': {
+      if (!(await requireOwner())) return;
+      const raw = args[0] || '';
+      const inviteUrl = normalizeOfficialGroupUrl(raw);
+      if (!inviteUrl) {
+        return reply(`Weka link sahihi ya group la WhatsApp:\n${prefix}setofficialgroup https://chat.whatsapp.com/XXXX`);
+      }
+      await updateSetting('global', { officialGroupInvite: inviteUrl, officialGroupJid: '' });
+      await reply(
+        `✅ *Group Rasmi Limehifadhiwa!*\n` +
+        `Link: ${inviteUrl}\n` +
+        `Bot itajiunga kiotomatiki inapounganishwa na kutoa react kwenye group hili pekee.\n` +
+        `Andika *${prefix}join* kujiunga sasa hivi.`
+      );
+      break;
+    }
+
+    case 'autojoin': {
+      if (!(await requireOwner())) return;
+      if (args[0] === 'on' || args[0] === 'off') {
+        const enabled = args[0] === 'on';
+        await updateSetting('global', { autoJoinOfficialGroup: enabled });
+        await reply(`Auto-Join Official Group ${enabled ? 'imewashwa ✅' : 'imezimwa ⏸️'}.`);
+      } else {
+        await reply(`Tumia: ${prefix}autojoin on|off`);
+      }
+      break;
+    }
+
+    case 'join': {
+      if (!(await requireOwner())) return;
+      const rawInvite = args[0] || globalSettings.officialGroupInvite || '';
+      const code = extractInviteCode(rawInvite);
+      if (!code) {
+        return reply(`Weka invite link kwanza: ${prefix}setofficialgroup https://chat.whatsapp.com/XXXX`);
+      }
+      try {
+        const joinedJid = await sock.groupAcceptInvite(code);
+        if (joinedJid) {
+          await updateSetting('global', {
+            officialGroupInvite: `https://chat.whatsapp.com/${code}`,
+            officialGroupJid: joinedJid,
+          });
+        }
+        await reply(`✅ Tanza-MD imejiunga na group rasmi!\nJID: \`${joinedJid || 'OK'}\``);
+      } catch (err) {
+        await reply(`Imeshindwa kujiunga na group: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'autochannelreact':
+    case 'setreactchannel': {
+      if (args[0] === 'on' || args[0] === 'off') {
+        if (!(await requireOwner())) return;
+        const enabled = args[0] === 'on';
+        await updateSetting('global', { autoReactOfficialGroup: enabled });
+        const fresh = await getSetting('global');
+        return reply(buildOfficialReactCard(fresh, prefix));
+      }
+      if (args[0] && args[0].endsWith('@g.us')) {
+        if (!(await requireOwner())) return;
+        const jid = args[0].trim();
+        await updateSetting('global', { officialGroupJid: jid, autoReactOfficialGroup: true });
+        const fresh = await getSetting('global');
+        return reply(buildOfficialReactCard(fresh, prefix));
+      }
+      if (args[0] && extractInviteCode(args[0])) {
+        if (!(await requireOwner())) return;
+        const inviteUrl = normalizeOfficialGroupUrl(args[0]);
+        await updateSetting('global', { officialGroupInvite: inviteUrl, autoReactOfficialGroup: true });
+        const fresh = await getSetting('global');
+        return reply(buildOfficialReactCard(fresh, prefix));
+      }
+      await reply(buildOfficialReactCard(globalSettings, prefix));
+      break;
+    }
+
+    case 'welcome': {
+      const sub = (args[0] || '').toLowerCase();
+      if (sub === 'on' || sub === 'off') {
+        if (!(await requireOwner())) return;
+        const enabled = sub === 'on';
+        await updateSetting('global', { welcomeEnabled: enabled });
+        return reply(`Welcome card ${enabled ? 'imewashwa ✅' : 'imezimwa ⏸️'}.`);
+      }
+      if (sub === 'test') {
+        let groupName = config.botName;
+        if (isGroup) {
+          try {
+            const meta = await sock.groupMetadata(from);
+            groupName = meta.subject || groupName;
+          } catch {}
+        }
+        const userNum = getBareNumber(sender);
+        const text = buildWelcomeMessage(userNum, groupName, globalSettings);
+        await sock.sendMessage(from, { text, mentions: [sender] }, { quoted: m }).catch(() => reply(text));
+        return;
+      }
+      await reply(
+        `Welcome card sasa ipo *${globalSettings.welcomeEnabled !== false ? 'ON' : 'OFF'}*.\n` +
+        `Tumia: ${prefix}welcome on | off | test`
+      );
+      break;
+    }
+
+    case 'coins':
+    case 'balance':
+    case 'mycoins': {
+      const bal = await getUserCoins(sender);
+      const pkgLines = COIN_PACKAGES.map((p) => `┆ ${p.label}`).join('\n');
+      await reply(
+        `╭───────────────────────────╮\n` +
+        `│  🪙 *SALIO LA COIN*\n` +
+        `╰───────────────────────────╯\n\n` +
+        `Salio lako: *${bal} coins*\n` +
+        (senderIsOwner ? `_Hali: Mmiliki (unlimited)_\n` : '') +
+        `\n*Vifurushi vya kununua:*\n${pkgLines}\n\n` +
+        `Andika: *${prefix}getcoin 255712345678 500*\n` +
+        `Au Uganda: *${prefix}getcoin 256771234567 500*`
+      );
+      break;
+    }
+
+    case 'addcoins': {
+      if (!(await requireOwner())) return;
+      const mentioned = m.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+      const targetJid = mentioned || toJid(args[0]);
+      const rawAmt = mentioned ? args[1] || args[0] : args[1];
+      const qty = Math.floor(Number(rawAmt));
+      if (!targetJid || !Number.isFinite(qty) || qty <= 0) {
+        return reply(`Tumia: ${prefix}addcoins @user 50\nau ${prefix}addcoins 255712345678 50`);
+      }
+      const next = await addUserCoins(targetJid, qty);
+      await reply(`✅ @${getBareNumber(targetJid)} ameongezewa *${qty} coins*.\nSalio jipya: *${next} coins*`);
+      break;
+    }
+
+    case 'getcoin':
+    case 'buycoin':
+    case 'topup': {
+      const rawPhone = args[0] || '';
+      const rawAmount = args[1] || '';
+      if (!rawPhone || !rawAmount) {
+        const bal = await getUserCoins(sender);
+        return reply(buildCoinPromptText(prefix, bal));
+      }
+
+      const phoneCheck = normalizeMobileMoneyPhone(rawPhone);
+      if (!phoneCheck.ok) {
+        return reply(phoneCheck.error);
+      }
+
+      const pkg = resolveCoinPackage(rawAmount);
+      if (!pkg) {
+        return reply(
+          `Kiasi *${rawAmount}* hakipo kwenye vifurushi vyetu.\nChagua kiasi sahihi:\n` +
+          `┆ *500* ➜ *10 coins*\n` +
+          `┆ *1000* ➜ *20 coins*\n` +
+          `┆ *2500* ➜ *1,000 coins* (OFA 🔥)\n\n` +
+          `Mfano: *${prefix}getcoin ${phoneCheck.phone} 500*`
+        );
+      }
+
+      const ablinerState = getAblinerConfigStatus();
+      if (!ablinerState.configured) {
+        return reply(
+          `Mfumo wa malipo (Abliner) haujaunganishwa bado.\n` +
+          `Mmiliki aweke \`ABLINER_API_KEY\` na \`ABLINER_WEBHOOK_SECRET\` kwenye Environment Variables za server.`
+        );
+      }
+
+      const ref = `tanza-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const baseUrl = String(globalSettings.deployedUrl || runtimeBaseUrl || config.deployedUrl || '').replace(/\/+$/, '');
+      const callbackUrl = /^https:\/\//i.test(baseUrl) ? `${baseUrl}/api/abliner/webhook` : '';
+
+      await reply(`⏳ Inatuma ombi la malipo *${phoneCheck.currency} ${pkg.amount}* kwenda *${phoneCheck.phone}* (${pkg.coins} coins)...`);
+
+      const deposit = await createMobileMoneyDeposit({
+        phone: phoneCheck.phone,
+        currency: phoneCheck.currency,
+        amount: pkg.amount,
+        reference: ref,
+        callbackUrl,
+      });
+
+      if (!deposit.ok) {
+        return reply(`❌ Imeshindwa kuanzisha malipo: ${deposit.error}`);
+      }
+
+      await createPaymentOrder({
+        id: ref,
+        ablinerId: deposit.id,
+        userJid: sender,
+        replyJid: targetFallbackJid || from,
+        phone: phoneCheck.phone,
+        currency: phoneCheck.currency,
+        amount: pkg.amount,
+        coins: pkg.coins,
+      });
+
+      await reply(
+        `📲 *Ombi la malipo limetumwa!*\n` +
+        `Namba: *${phoneCheck.phone}* (${phoneCheck.country})\n` +
+        `Kiasi: *${phoneCheck.currency} ${pkg.amount}*\n` +
+        `Coins: *${pkg.coins}*\n` +
+        `Ref: \`${deposit.id}\`\n\n` +
+        `Thibitisha PIN kwenye simu yako sasa. Nakagua malipo yako kiotomatiki...`
+      );
+
+      // Background poll up to 18 checks (~3 minutes) in case webhook arrives late or isn't reachable
+      const pollOrder = async () => {
+        const maxChecks = 18;
+        for (let attempt = 1; attempt <= maxChecks; attempt++) {
+          await new Promise((r) => setTimeout(r, 10000));
+          const current = await getPaymentOrder(ref);
+          if (!current || current.credited || current.status === 'failed') return;
+
+          const statusRes = await checkTransactionStatus(current.ablinerId || ref);
+          if (!statusRes.ok) continue;
+
+          if (statusRes.isCompleted) {
+            const credited = await markOrderCompletedAndCredit(ref);
+            if (credited.ok && !credited.alreadyCredited) {
+              const target = current.replyJid || from;
+              const congrats =
+                `🎉 *Hongera!* Malipo yako ya *${current.currency} ${current.amount}* yamekamilika!\n` +
+                `Umenunua *${current.coins} coins*.\n` +
+                `Salio jipya: *${credited.newBalance} coins*\n` +
+                `Sasa unaweza kuendelea kutumia bot yako!`;
+              await sock.sendMessage(target, { text: congrats }).catch(() => {});
+            }
+            return;
+          }
+
+          if (statusRes.isFailed) {
+            await markOrderFailed(ref, `Status: ${statusRes.status}`);
+            const target = current.replyJid || from;
+            await sock.sendMessage(target, {
+              text: `❌ Malipo yako ya *${current.currency} ${current.amount}* hayakukamilika (${statusRes.status}). Jaribu tena kwa *${prefix}getcoin ${current.phone} ${current.amount}*.`,
+            }).catch(() => {});
+            return;
+          }
+        }
+      };
+
+      pollOrder().catch((err) => console.warn('Abliner poll error:', err.message));
+      break;
+    }
+
     case 'qrcode': {
       const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl);
       await reply(
@@ -853,4 +1300,14 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '') {
   }
 }
 
-module.exports = { handleCommand, buildMenuText, getMenuImagePayload, getPublicConnectUrl };
+module.exports = {
+  handleCommand,
+  buildMenuText,
+  getMenuImagePayload,
+  getPublicConnectUrl,
+  extractInviteCode,
+  normalizeOfficialGroupUrl,
+  buildWelcomeMessage,
+  buildOfficialReactCard,
+  MENU_CATEGORIES,
+};

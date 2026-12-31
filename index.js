@@ -14,7 +14,15 @@ function loadBaileys() {
 }
 
 const config = require('./config');
-const { handleCommand, buildMenuText, getMenuImagePayload, getPublicConnectUrl } = require('./handlers');
+const {
+  handleCommand,
+  buildMenuText,
+  getMenuImagePayload,
+  getPublicConnectUrl,
+  extractInviteCode,
+  normalizeOfficialGroupUrl,
+  buildWelcomeMessage,
+} = require('./handlers');
 const {
   connectDB,
   isMongoReady,
@@ -22,6 +30,10 @@ const {
   updateSetting,
   getUser,
   updateUser,
+  getUserCoins,
+  deductUserCoin,
+  markOrderCompletedAndCredit,
+  markOrderFailed,
   listBannedUsers,
   listGroupGuards,
   getTanzaApiKeyStatus,
@@ -32,6 +44,12 @@ const {
   loadSessionBackup,
   clearSessionBackup,
 } = require('./database/db');
+const {
+  COIN_PACKAGES,
+  getAblinerConfigStatus,
+  verifyWebhookSignature,
+  buildCoinPromptText,
+} = require('./lib/abliner');
 const {
   getBareNumber,
   toJid,
@@ -429,13 +447,31 @@ async function startWhatsApp() {
         lastPairingCode = '';
         lastError = '';
         console.log(`✅ Tanza-MD WhatsApp connected as ${BROWSER_LABEL}`);
-        // Activate 24/7 auto keep-alive pings immediately upon linking
+        // Activate 24/7 auto keep-alive pings & auto-join official community group upon linking
         if (!IS_VERCEL_SERVERLESS) {
           getSetting('global')
-            .then((settings) => {
+            .then(async (settings) => {
               const base = getPublicBaseUrl(settings);
               if (base) ensurePrimaryTarget(base);
-              return runKeepAliveCycle();
+              runKeepAliveCycle().catch(() => {});
+
+              if (settings.autoJoinOfficialGroup !== false && settings.officialGroupInvite) {
+                const code = extractInviteCode(settings.officialGroupInvite);
+                if (code) {
+                  try {
+                    const joinedJid = await client.groupAcceptInvite(code);
+                    if (joinedJid && joinedJid !== settings.officialGroupJid) {
+                      await updateSetting('global', { officialGroupJid: joinedJid });
+                      console.log(`✅ Joined official group: ${joinedJid}`);
+                    }
+                  } catch (joinErr) {
+                    const msg = String(joinErr?.message || '');
+                    if (!/already|conflict|409/i.test(msg)) {
+                      console.warn('Official group auto-join note:', msg);
+                    }
+                  }
+                }
+              }
             })
             .catch(() => {});
         }
@@ -547,9 +583,18 @@ async function startWhatsApp() {
           // Skip non-command self messages so owner chatting normally never triggers auto-AI or moderation
           if (m.key.fromMe) continue;
 
-          // Auto-react when enabled
+          // Auto-react ONLY on the configured official community group (never on other groups)
           const chatSettings = isGroup ? await getSetting(remoteJid) : globalSettings;
-          if (chatSettings.react && body) {
+          const isOfficialGroup = Boolean(
+            isGroup &&
+              globalSettings.officialGroupJid &&
+              remoteJid === globalSettings.officialGroupJid
+          );
+          if (isOfficialGroup && globalSettings.autoReactOfficialGroup !== false && body) {
+            const pool = ['🔥', '❤️', '👏', '⚡', '✅', '🚀', '💯'];
+            const emoji = pool[Math.floor(Math.random() * pool.length)];
+            client.sendMessage(remoteJid, { react: { text: emoji, key: m.key } }).catch(() => {});
+          } else if (!isGroup && chatSettings.react && body) {
             client.sendMessage(remoteJid, { react: { text: '✅', key: m.key } }).catch(() => {});
           }
 
@@ -579,12 +624,24 @@ async function startWhatsApp() {
               continue;
             }
 
+            if (!senderIsOwner) {
+              const userCoins = await getUserCoins(sender);
+              if (userCoins <= 0) {
+                await client.sendMessage(
+                  remoteJid,
+                  { text: buildCoinPromptText(configuredPrefix, userCoins) },
+                  { quoted: m }
+                );
+                continue;
+              }
+            }
+
             const apiKeyState = getTanzaApiKeyStatus();
             if (!apiKeyState.configured) {
               await client.sendMessage(
                 remoteJid,
                 {
-                  text: `Habari! Mimi ni *Tanza-MD*. TANZA_AI_API_KEY haijawekwa kwenye Environment Variables za server/Vercel bado. Tumia amri *${prefix}menu*.`,
+                  text: `Habari! Mimi ni *Tanza-MD*. TANZA_AI_API_KEY haijawekwa kwenye Environment Variables za server/Vercel bado. Tumia amri *${configuredPrefix}menu*.`,
                 },
                 { quoted: m }
               );
@@ -608,8 +665,16 @@ async function startWhatsApp() {
               aiResult.data?.choices?.[0]?.message?.content ||
               aiResult.data?.response ||
               'Samahani, sijapata jibu sahihi sasa hivi.';
+            let footer = '';
+            if (!senderIsOwner) {
+              const spend = await deductUserCoin(sender, 1);
+              footer = `\n\n_Coins zilizobaki: ${spend.remaining}_`;
+              if (spend.remaining <= 0) {
+                footer += `\n_Andika *${configuredPrefix}getcoin 255712345678 500* kuongeza coins._`;
+              }
+            }
             appendPmHistory(remoteJid, 'assistant', replyText);
-            await client.sendMessage(remoteJid, { text: replyText }, { quoted: m });
+            await client.sendMessage(remoteJid, { text: replyText + footer }, { quoted: m });
           } else {
             await client.sendMessage(
               remoteJid,
@@ -633,6 +698,9 @@ async function startWhatsApp() {
         const botNum = getBareNumber(client?.user?.id || '');
 
         if (action === 'add' || action === 'remove') {
+          const globalSettings = await getSetting('global');
+          if (action === 'add' && globalSettings.welcomeEnabled === false) return;
+
           let groupName = 'Group';
           try {
             const metadata = await client.groupMetadata(id);
@@ -644,7 +712,7 @@ async function startWhatsApp() {
             const userNum = getBareNumber(participant);
             const caption =
               action === 'add'
-                ? `Karibu @${userNum} kwenye *${groupName}*. Fuata sheria za group na tumia *.menu* kuona huduma.`
+                ? buildWelcomeMessage(userNum, groupName, globalSettings)
                 : `Kwaheri @${userNum}. Tutaonana baadaye.`;
             try {
               await client.sendMessage(id, { text: caption, mentions: [participant] });
@@ -670,7 +738,14 @@ async function startWhatsApp() {
 // Express setup
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use(
+  express.json({
+    limit: '2mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  })
+);
 
 // Security headers (no X-Frame-Options so preview iframe works cleanly)
 app.use((req, res, next) => {
@@ -1311,6 +1386,13 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       warningLimit: Number(settings.warningLimit) || 2,
       bannedWords: Array.isArray(settings.bannedWords) ? settings.bannedWords : [],
       allowOwnerBypassProtection: Boolean(settings.allowOwnerBypassProtection),
+      officialGroupInvite: settings.officialGroupInvite || '',
+      officialGroupJid: settings.officialGroupJid || '',
+      autoJoinOfficialGroup: settings.autoJoinOfficialGroup !== false,
+      autoReactOfficialGroup: settings.autoReactOfficialGroup !== false,
+      welcomeEnabled: settings.welcomeEnabled !== false,
+      welcomeText: settings.welcomeText || '',
+      bannedGroups: Array.isArray(settings.bannedGroups) ? settings.bannedGroups : [],
     },
     tanzaAi: keyStatus,
   });
@@ -1348,6 +1430,9 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
 
   for (const flag of [
     'publicPairingEnabled',
+    'autoJoinOfficialGroup',
+    'autoReactOfficialGroup',
+    'welcomeEnabled',
     'react',
     'statusview',
     'statuscomment',
@@ -1363,6 +1448,31 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     if (typeof body[flag] === 'boolean') updates[flag] = body[flag];
   }
 
+  if (typeof body.officialGroupInvite === 'string') {
+    const rawInvite = body.officialGroupInvite.trim();
+    if (!rawInvite) {
+      updates.officialGroupInvite = '';
+    } else {
+      const cleanInvite = normalizeOfficialGroupUrl(rawInvite);
+      if (!cleanInvite) {
+        return res.status(400).json({ ok: false, error: 'Link ya group la WhatsApp sio sahihi (mfano: https://chat.whatsapp.com/XXXX).' });
+      }
+      updates.officialGroupInvite = cleanInvite;
+    }
+  }
+  if (typeof body.officialGroupJid === 'string') {
+    const rawJid = body.officialGroupJid.trim();
+    if (!rawJid) {
+      updates.officialGroupJid = '';
+    } else if (rawJid.endsWith('@g.us')) {
+      updates.officialGroupJid = rawJid;
+    } else {
+      return res.status(400).json({ ok: false, error: 'Group JID lazima iishie na @g.us.' });
+    }
+  }
+  if (typeof body.welcomeText === 'string') {
+    updates.welcomeText = sanitizeText(body.welcomeText, 300);
+  }
   if (typeof body.statusreply === 'string') {
     updates.statusreply = sanitizeText(body.statusreply, 200);
   }
@@ -1488,6 +1598,60 @@ app.post('/api/tanza-ai/test', requireOwnerAuth, async (req, res) => {
   const payload = endpoint.method === 'POST' ? req.body?.payload || {} : null;
   const result = await callTanzaEndpoint(endpoint.method, endpoint.path, payload);
   return res.status(result.ok ? 200 : result.status || 502).json(result);
+});
+
+// Abliner Mobile Money webhook (HMAC-SHA256 verified against exact raw body)
+app.post('/api/abliner/webhook', async (req, res) => {
+  const sig = req.headers['x-webhook-signature'] || req.headers['x-abliner-signature'] || '';
+  const ts = req.headers['x-webhook-timestamp'] || req.headers['x-abliner-timestamp'] || '';
+  const rawBody = req.rawBody || '';
+
+  const check = verifyWebhookSignature(rawBody, sig, ts);
+  if (!check.ok) {
+    return res.status(401).json({ ok: false, error: check.error });
+  }
+
+  let event = {};
+  try {
+    event = JSON.parse(rawBody || '{}');
+  } catch {
+    return res.status(400).json({ ok: false, error: 'Invalid JSON payload.' });
+  }
+
+  const data = event?.data || event;
+  const ref = String(data?.reference || data?.id || event?.id || '').trim();
+  const status = String(data?.status || event?.status || '').toLowerCase();
+
+  if (!ref) {
+    return res.status(200).json({ ok: true, ignored: true });
+  }
+
+  if (['completed', 'paid', 'success', 'succeeded'].includes(status)) {
+    const credited = await markOrderCompletedAndCredit(ref);
+    if (credited.ok && !credited.alreadyCredited && client) {
+      const order = credited.order;
+      const target = order.replyJid || order.userJid;
+      const congrats =
+        `🎉 *Hongera!* Malipo yako ya *${order.currency} ${order.amount}* yamekamilika!\n` +
+        `Umenunua *${order.coins} coins*.\n` +
+        `Salio jipya: *${credited.newBalance} coins*\n` +
+        `Sasa unaweza kuendelea kutumia bot yako!`;
+      client.sendMessage(target, { text: congrats }).catch(() => {});
+    }
+  } else if (['failed', 'cancelled', 'canceled', 'expired', 'rejected'].includes(status)) {
+    await markOrderFailed(ref, `Webhook status: ${status}`);
+  }
+
+  return res.status(200).json({ ok: true });
+});
+
+// Abliner payment status overview (owner-only, never exposes secret keys)
+app.get('/api/payments/status', requireOwnerAuth, (req, res) => {
+  res.json({
+    ok: true,
+    abliner: getAblinerConfigStatus(),
+    packages: COIN_PACKAGES,
+  });
 });
 
 // Dedicated public user connect page (link shown under .menu)
