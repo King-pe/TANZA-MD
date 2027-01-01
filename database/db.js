@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('../config');
-const { Setting, User, Session, PaymentOrder, UploadedImage } = require('./schema');
+const { Setting, User, Session, PaymentOrder, UploadedImage, BotSession } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
@@ -11,6 +11,7 @@ const memorySettings = new Map();
 const memoryUsers = new Map();
 const memoryPaymentOrders = new Map();
 const memoryUploadedImages = new Map();
+const memoryBotSessions = new Map();
 const memoryGroupGuards = new Map();
 const memoryPingTargets = [];
 const memoryPingHistory = [];
@@ -543,6 +544,156 @@ async function markOrderFailed(idOrRef, reason = '') {
   return order;
 }
 
+async function listPaymentOrders(limit = 50) {
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  if (isMongoReady()) {
+    try {
+      const rows = await PaymentOrder.find({})
+        .sort({ createdAt: -1 })
+        .limit(safeLimit)
+        .lean();
+      return rows;
+    } catch {}
+  }
+  return Array.from(memoryPaymentOrders.values())
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+    .slice(0, safeLimit);
+}
+
+async function getPaymentStats() {
+  let orders = [];
+  if (isMongoReady()) {
+    try {
+      orders = await PaymentOrder.find({}).sort({ createdAt: -1 }).limit(500).lean();
+    } catch {
+      orders = Array.from(memoryPaymentOrders.values());
+    }
+  } else {
+    orders = Array.from(memoryPaymentOrders.values());
+  }
+
+  let completedOrders = 0;
+  let pendingOrders = 0;
+  let failedOrders = 0;
+  let totalCoinsSold = 0;
+  const uniquePaidPhones = new Set();
+  const revenueByCurrency = { TZS: 0, UGX: 0 };
+
+  for (const order of orders) {
+    const status = String(order.status || 'pending').toLowerCase();
+    if (status === 'completed' || order.credited) {
+      completedOrders += 1;
+      totalCoinsSold += Number(order.coins) || 0;
+      const cur = String(order.currency || 'TZS').toUpperCase();
+      revenueByCurrency[cur] = (revenueByCurrency[cur] || 0) + (Number(order.amount) || 0);
+      const payerKey = String(order.phone || order.userJid || '').trim();
+      if (payerKey) uniquePaidPhones.add(payerKey);
+    } else if (status === 'failed') {
+      failedOrders += 1;
+    } else {
+      pendingOrders += 1;
+    }
+  }
+
+  return {
+    totalOrders: orders.length,
+    completedOrders,
+    pendingOrders,
+    failedOrders,
+    uniquePaidUsers: uniquePaidPhones.size,
+    totalCoinsSold,
+    revenueByCurrency,
+    recentOrders: orders.slice(0, 50).map((o) => ({
+      id: o.id,
+      phone: o.phone || '',
+      currency: o.currency || 'TZS',
+      amount: Number(o.amount) || 0,
+      coins: Number(o.coins) || 0,
+      status: o.status || 'pending',
+      createdAt: o.createdAt || null,
+      completedAt: o.completedAt || null,
+    })),
+  };
+}
+
+async function upsertBotSession(sessionId, patch = {}) {
+  const safeId = String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const existing = memoryBotSessions.get(safeId) || {
+    sessionId: safeId,
+    phone: '',
+    name: '',
+    method: 'pair',
+    status: 'starting',
+    connected: false,
+    isRegistered: false,
+    connectedAt: null,
+    lastSeenAt: new Date(),
+    createdAt: new Date(),
+  };
+  const updated = Object.assign({}, existing, patch, {
+    sessionId: safeId,
+    lastSeenAt: patch.lastSeenAt || new Date(),
+  });
+  memoryBotSessions.set(safeId, updated);
+  if (isMongoReady()) {
+    try {
+      await BotSession.findOneAndUpdate(
+        { sessionId: safeId },
+        { $set: updated },
+        { upsert: true, new: true }
+      );
+    } catch {}
+  }
+  return updated;
+}
+
+async function getBotSession(sessionId) {
+  const safeId = String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  if (memoryBotSessions.has(safeId)) return memoryBotSessions.get(safeId);
+  if (isMongoReady()) {
+    try {
+      const found = await BotSession.findOne({ sessionId: safeId }).lean();
+      if (found) {
+        memoryBotSessions.set(safeId, found);
+        return found;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function listBotSessions(options = {}) {
+  const onlyRegistered = Boolean(options.onlyRegistered);
+  let rows = [];
+  if (isMongoReady()) {
+    try {
+      const filter = onlyRegistered ? { isRegistered: true } : {};
+      rows = await BotSession.find(filter).sort({ lastSeenAt: -1 }).limit(500).lean();
+      for (const r of rows) {
+        memoryBotSessions.set(r.sessionId, r);
+      }
+      return rows;
+    } catch {}
+  }
+  rows = Array.from(memoryBotSessions.values());
+  if (onlyRegistered) rows = rows.filter((r) => r.isRegistered);
+  return rows.sort((a, b) => new Date(b.lastSeenAt || 0) - new Date(a.lastSeenAt || 0));
+}
+
+async function deleteBotSession(sessionId) {
+  const safeId = String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return false;
+  memoryBotSessions.delete(safeId);
+  if (isMongoReady()) {
+    try {
+      await BotSession.deleteOne({ sessionId: safeId });
+    } catch {}
+  }
+  return true;
+}
+
 async function saveUploadedImage({ filename, mimeType = 'image/png', dataBase64, sizeBytes = 0, uploadedBy = '' }) {
   const safeName = String(filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
   if (!safeName || !dataBase64) return null;
@@ -622,6 +773,12 @@ module.exports = {
   getPaymentOrder,
   markOrderCompletedAndCredit,
   markOrderFailed,
+  listPaymentOrders,
+  getPaymentStats,
+  upsertBotSession,
+  getBotSession,
+  listBotSessions,
+  deleteBotSession,
   saveUploadedImage,
   getUploadedImage,
   listUploadedImages,

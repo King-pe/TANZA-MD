@@ -42,10 +42,12 @@ const {
   getPingHistory,
   getUploadedImage,
   listUploadedImages,
+  getPaymentStats,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
 } = require('./database/db');
+const { createMultiSessionManager } = require('./lib/multi-sessions');
 const {
   COIN_PACKAGES,
   getAblinerConfigStatus,
@@ -542,6 +544,20 @@ async function startWhatsApp() {
 
     client.ev.on('creds.update', persistCreds);
 
+    attachSocketEvents(client);
+  } catch (err) {
+    connectionStatus = 'error';
+    lastError = err.message;
+    console.error('Failed to start Tanza-MD WhatsApp client:', err.message);
+  } finally {
+    startPromise = null;
+  }
+  })();
+
+  return startPromise;
+}
+
+function attachSocketEvents(client) {
     client.ev.on('messages.upsert', async (chatUpdate) => {
       try {
         const messages = chatUpdate.messages || [];
@@ -855,17 +871,13 @@ async function startWhatsApp() {
         console.error('Error in group-participants.update:', err.message);
       }
     });
-  } catch (err) {
-    connectionStatus = 'error';
-    lastError = err.message;
-    console.error('Failed to start Tanza-MD WhatsApp client:', err.message);
-  } finally {
-    startPromise = null;
-  }
-  })();
-
-  return startPromise;
 }
+
+const multiSessions = createMultiSessionManager({
+  loadBaileys,
+  isServerless: IS_VERCEL_SERVERLESS,
+  attachEvents: (sock) => attachSocketEvents(sock),
+});
 
 // Express setup
 const app = express();
@@ -1183,7 +1195,7 @@ function getRealConnectionState() {
   };
 }
 
-app.get('/api/overview', async (req, res) => {
+app.get('/api/overview', requireOwnerAuth, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const globalSettings = await getSetting('global');
   const pinger = getPingerStatus();
@@ -1278,7 +1290,7 @@ function checkPublicPairRateLimit(ip) {
   const key = String(ip || 'unknown');
   const now = Date.now();
   const windowMs = 10 * 60 * 1000;
-  const maxAttempts = 3;
+  const maxAttempts = 15;
   const prev = (publicPairRateMap.get(key) || []).filter((ts) => now - ts < windowMs);
   if (prev.length >= maxAttempts) {
     return { allowed: false, retryAfterSec: Math.ceil((windowMs - (now - prev[0])) / 1000) };
@@ -1372,25 +1384,29 @@ async function generatePairingCodeForPhone(rawPhone) {
   }
 }
 
-// Public user connect portal endpoints (/connect)
+// Public multi-user connect portal endpoints (/connect — unlimited independent user sessions)
 app.get('/api/public/status', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const liveConn = getRealConnectionState();
   const globalSettings = await getSetting('global');
   const pinger = getPingerStatus();
   const baseUrl = getPublicBaseUrl(globalSettings);
+  const counts = await multiSessions.getCounts({
+    connected: liveConn.connected,
+    isRegistered: Boolean(liveConn.connected || liveConn.user),
+  });
+  const reqSessionId = String(req.query?.sessionId || '').trim();
+  const mySession = reqSessionId ? await multiSessions.getPublicSessionView(reqSessionId) : null;
+
   res.json({
     ok: true,
     botName: config.botName,
     browserLabel: BROWSER_LABEL,
-    connected: liveConn.connected,
-    sessionLocked: liveConn.sessionLocked,
-    connectionStatus: liveConn.connectionStatus,
-    verifiedAt: liveConn.verifiedAt,
-    qrAvailable: !liveConn.connected && Boolean(currentQrDataUrl),
-    qrDataUrl: liveConn.connected ? null : currentQrDataUrl,
+    totalConnected: counts.totalRegistered,
+    activeOnline: counts.activeOnline,
     publicPairingEnabled: globalSettings.publicPairingEnabled !== false,
     connectUrl: getPublicConnectUrl(globalSettings, baseUrl),
+    mySession,
     keepAlive: {
       active: pinger.active,
       totalPings: pinger.totalPings,
@@ -1399,7 +1415,6 @@ app.get('/api/public/status', async (req, res) => {
       nextPingAt: pinger.nextPingAt,
       primaryUrl: getActivePrimaryUrl(),
     },
-    user: liveConn.user ? { name: liveConn.user.name } : null,
   });
 });
 
@@ -1419,8 +1434,61 @@ app.post('/api/public/pair', async (req, res) => {
       error: `Maombi mengi mno. Subiri sekunde ${limit.retryAfterSec} kisha jaribu tena.`,
     });
   }
-  const result = await generatePairingCodeForPhone(req.body?.phoneNumber || '');
+  const result = await multiSessions.requestPairingForNewSession(req.body?.phoneNumber || '');
   return res.status(result.status).json(result.payload);
+});
+
+app.post('/api/public/qr', async (req, res) => {
+  const globalSettings = await getSetting('global');
+  if (globalSettings.publicPairingEnabled === false) {
+    return res.status(403).json({
+      ok: false,
+      error: 'Uunganishaji wa umma umefungwa na mmiliki kwa sasa.',
+    });
+  }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+  const limit = checkPublicPairRateLimit(clientIp);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      ok: false,
+      error: `Maombi mengi mno. Subiri sekunde ${limit.retryAfterSec} kisha jaribu tena.`,
+    });
+  }
+  try {
+    const result = await multiSessions.startOrGetQrSession(req.body?.sessionId || '');
+    return res.status(result.status).json(result.payload);
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      error: 'Imeshindwa kuandaa QR code. Jaribu tena.',
+      details: err.message,
+    });
+  }
+});
+
+// Owner-only connected users & payment analytics
+app.get('/api/admin/users-and-payments', requireOwnerAuth, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const liveConn = getRealConnectionState();
+  const sessions = await multiSessions.listAdminSessions(liveConn);
+  const payments = await getPaymentStats();
+  res.json({
+    ok: true,
+    sessions,
+    payments,
+  });
+});
+
+app.delete('/api/admin/sessions/:sessionId', requireOwnerAuth, async (req, res) => {
+  const sessionId = String(req.params.sessionId || '').trim();
+  if (!sessionId || sessionId === 'primary') {
+    return res.status(400).json({ ok: false, error: 'Session hii haiwezi kufutwa kupitia njia hii.' });
+  }
+  const removed = await multiSessions.disposeSession(sessionId, true);
+  if (!removed) {
+    return res.status(400).json({ ok: false, error: 'Session ID sio sahihi.' });
+  }
+  res.json({ ok: true, sessionId });
 });
 
 // Generate WhatsApp Pairing Code for owner phone number linking
@@ -1622,7 +1690,7 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
 });
 
 // Protection & Apology queue routes
-app.get('/api/protection', (req, res) => {
+app.get('/api/protection', requireOwnerAuth, (req, res) => {
   res.json({
     ok: true,
     groups: listGroupGuards(),
@@ -1671,7 +1739,7 @@ app.post('/api/protection/lockdown/lift', requireOwnerAuth, (req, res) => {
 });
 
 // Keep-alive pinger routes
-app.get('/api/pinger', (req, res) => {
+app.get('/api/pinger', requireOwnerAuth, (req, res) => {
   res.json({ ok: true, ...getPingerStatus() });
 });
 
@@ -1706,7 +1774,7 @@ app.post('/api/pinger/run', requireOwnerAuth, async (req, res) => {
 });
 
 // Tanza-AI Official Endpoints Catalog & Server Proxy Tester
-app.get('/api/tanza-ai/endpoints', (req, res) => {
+app.get('/api/tanza-ai/endpoints', requireOwnerAuth, (req, res) => {
   res.json({
     ok: true,
     baseUrl: config.tanzaAi.baseUrl,
@@ -1872,6 +1940,7 @@ async function bootstrapServices() {
     await startPinger(detectedPublicOrigin);
     ensureWaWatchdog();
     startWhatsApp().catch((err) => console.error('WhatsApp init error:', err.message));
+    multiSessions.restoreAllRegistered().catch((err) => console.error('Multi-session restore error:', err.message));
   }
 }
 

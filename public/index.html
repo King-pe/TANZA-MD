@@ -13,7 +13,35 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Glowing Admin Login Gate (only element visible when logged out) -->
+  <div id="admin-gate" class="admin-gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
+    <div class="gate-aurora" aria-hidden="true">
+      <span class="orb orb-1"></span>
+      <span class="orb orb-2"></span>
+      <span class="orb orb-3"></span>
+      <span class="orb orb-4"></span>
+      <div class="gate-grid"></div>
+    </div>
+    <div class="gate-card">
+      <h1 id="gate-title" class="gate-title">Tanza-MD</h1>
+      <p id="gate-subtitle" class="gate-sub">Weka code kuingia</p>
+      <form id="gate-form" class="gate-form">
+        <input
+          type="password"
+          id="gate-passcode"
+          class="gate-input"
+          placeholder="••••••"
+          autocomplete="current-password"
+          aria-label="Admin code"
+          required
+        />
+        <button type="submit" id="gate-submit-btn" class="gate-btn">Ingia</button>
+      </form>
+      <p id="gate-error" class="gate-error hidden" role="alert"></p>
+    </div>
+  </div>
+
+  <div class="app-shell hidden" id="app-shell">
     <!-- Sidebar Navigation -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
@@ -21,6 +49,7 @@
       </div>
       <nav class="side-nav" aria-label="Primary navigation">
         <button type="button" class="nav-item active" data-view="overview">Overview &amp; Menu</button>
+        <button type="button" class="nav-item" data-view="users">Users &amp; Payments</button>
         <button type="button" class="nav-item" data-view="connect">Connect Device</button>
         <button type="button" class="nav-item" data-view="pinger">Live Keep-Alive</button>
         <button type="button" class="nav-item" data-view="protection">Group Protection</button>
@@ -78,25 +107,31 @@
         <section class="view active" id="view-overview">
           <div class="kpi-grid" id="overview-kpis">
             <div class="kpi-cell">
-              <div class="kpi-label">WhatsApp Status</div>
-              <div class="kpi-value" id="kpi-wa-status">Starting</div>
-              <div class="kpi-sub" id="kpi-wa-sub">Waiting for device link</div>
+              <div class="kpi-label">Watumiaji Waliounganisha</div>
+              <div class="kpi-value tabular" id="kpi-connected-users">0</div>
+              <div class="kpi-sub tabular" id="kpi-connected-sub">0 live sasa · Paired/Scan</div>
             </div>
             <div class="kpi-cell">
-              <div class="kpi-label">Bot Access Mode</div>
-              <div class="kpi-value" id="kpi-mode">Private</div>
-              <div class="kpi-sub" id="kpi-mode-sub">Owner-only commands</div>
+              <div class="kpi-label">Waliolipia (Abliner)</div>
+              <div class="kpi-value tabular" id="kpi-paid-users">0</div>
+              <div class="kpi-sub tabular" id="kpi-revenue-sub">TSh 0 · 0 orders</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">WhatsApp &amp; Mode</div>
+              <div class="kpi-value" id="kpi-wa-status">Starting</div>
+              <div class="kpi-sub" id="kpi-wa-sub">Private · Waiting for link</div>
             </div>
             <div class="kpi-cell">
               <div class="kpi-label">Keep-Alive Pings</div>
               <div class="kpi-value tabular" id="kpi-pings">0</div>
               <div class="kpi-sub tabular" id="kpi-latency">Avg latency: 0 ms</div>
             </div>
-            <div class="kpi-cell">
-              <div class="kpi-label">Moderation Queue</div>
-              <div class="kpi-value tabular" id="kpi-apologies">0</div>
-              <div class="kpi-sub tabular" id="kpi-banned">0 banned · 0 locked groups</div>
-            </div>
+          </div>
+          <div class="hidden" aria-hidden="true">
+            <span id="kpi-mode"></span>
+            <span id="kpi-mode-sub"></span>
+            <span id="kpi-apologies"></span>
+            <span id="kpi-banned"></span>
           </div>
 
           <div class="overview-split">
@@ -211,6 +246,79 @@
                   <li><code class="mono">.walink</code> / <code class="mono">.ping</code> / <code class="mono">.botstatus</code></li>
                 </ul>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 1B: USERS & PAYMENTS -->
+        <section class="view" id="view-users">
+          <div class="kpi-grid">
+            <div class="kpi-cell">
+              <div class="kpi-label">Jumla Waliounganisha</div>
+              <div class="kpi-value tabular" id="up-total-bots">0</div>
+              <div class="kpi-sub tabular" id="up-online-bots">0 live sasa</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Watu Waliolipia</div>
+              <div class="kpi-value tabular" id="up-paid-users">0</div>
+              <div class="kpi-sub tabular" id="up-completed-orders">0 miamala imekamilika</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Mapato (TZS)</div>
+              <div class="kpi-value tabular" id="up-rev-tzs">0</div>
+              <div class="kpi-sub tabular" id="up-rev-ugx">UGX 0</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-label">Coins Zilizouzwa</div>
+              <div class="kpi-value tabular" id="up-coins-sold">0</div>
+              <div class="kpi-sub tabular" id="up-pending-orders">0 pending · 0 failed</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Connected WhatsApp Bots</h3>
+              <button type="button" class="btn btn-secondary" id="btn-refresh-users">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Namba</th>
+                    <th>Jina</th>
+                    <th>Njia</th>
+                    <th>Hali</th>
+                    <th>Muda</th>
+                    <th>Hatua</th>
+                  </tr>
+                </thead>
+                <tbody id="users-sessions-body">
+                  <tr><td colspan="6" class="empty-cell">Bado hakuna watumiaji waliounganisha.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Malipo ya Abliner (Orders)</h3>
+              <span class="meta-inline">Auto-credited via webhook</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Namba</th>
+                    <th>Kiasi</th>
+                    <th>Coins</th>
+                    <th>Hali</th>
+                    <th>Tarehe</th>
+                  </tr>
+                </thead>
+                <tbody id="users-payments-body">
+                  <tr><td colspan="5" class="empty-cell">Bado hakuna malipo yaliyofanyika.</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>

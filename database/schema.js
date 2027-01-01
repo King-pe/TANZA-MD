@@ -80,10 +80,24 @@ const UploadedImageSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
+const BotSessionSchema = new mongoose.Schema({
+  sessionId: { type: String, required: true, unique: true },
+  phone: { type: String, default: '' },
+  name: { type: String, default: '' },
+  method: { type: String, enum: ['pair', 'qr'], default: 'pair' },
+  status: { type: String, default: 'starting' },
+  connected: { type: Boolean, default: false },
+  isRegistered: { type: Boolean, default: false },
+  connectedAt: { type: Date, default: null },
+  lastSeenAt: { type: Date, default: Date.now },
+  createdAt: { type: Date, default: Date.now },
+});
+
 const Setting = mongoose.models.Setting || mongoose.model('Setting', SettingSchema);
 const Session = mongoose.models.Session || mongoose.model('Session', SessionSchema);
 const User = mongoose.models.User || mongoose.model('User', UserSchema);
 const PaymentOrder = mongoose.models.PaymentOrder || mongoose.model('PaymentOrder', PaymentOrderSchema);
 const UploadedImage = mongoose.models.UploadedImage || mongoose.model('UploadedImage', UploadedImageSchema);
+const BotSession = mongoose.models.BotSession || mongoose.model('BotSession', BotSessionSchema);
 
-module.exports = { Setting, Session, User, PaymentOrder, UploadedImage };
+module.exports = { Setting, Session, User, PaymentOrder, UploadedImage, BotSession };

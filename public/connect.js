@@ -1,8 +1,10 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
+  let activeSessionId = '';
   let lastCode = '';
   let shareUrl = window.location.href;
+  let lastMode = '';
 
   function formatUptime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -25,85 +27,100 @@
     el.className = `public-notice ${kind === 'error' ? 'error' : kind === 'ok' ? 'ok' : ''}`;
   }
 
-  function renderLockedBadge(targetEl, label) {
-    targetEl.textContent = '';
-    const span = document.createElement('span');
-    span.className = 'conn-inline-badge';
-    span.innerHTML =
-      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>' +
-      '<svg class="icon-lock" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>';
-    const txt = document.createElement('span');
-    txt.textContent = label;
-    span.appendChild(txt);
-    targetEl.appendChild(span);
+  function resetForNewUser() {
+    activeSessionId = '';
+    lastCode = '';
+    lastMode = '';
+    try {
+      sessionStorage.removeItem('tanza_connect_sid');
+    } catch {}
+    $('pub-phone').value = '';
+    $('pub-phone').disabled = false;
+    $('pub-pair-btn').disabled = false;
+    $('pub-pair-another').classList.add('hidden');
+    $('pub-pair-result').classList.add('hidden');
+    $('pub-qr-img').classList.add('hidden');
+    $('pub-connected-panel').classList.add('hidden');
+    $('pub-qr-empty').classList.remove('hidden');
+    $('pub-empty-title').textContent = 'Bonyeza kupata QR Code yako';
+    $('pub-empty-desc').textContent =
+      'Kila mtumiaji anapata QR code yake ya kipekee — haiingiliani na watumiaji wengine.';
+    $('pub-qr-label').textContent = 'Tayari';
+    $('pub-qr-btn').textContent = 'Tengeneza QR Code';
+    showNotice('', '');
   }
 
   async function refreshStatus() {
     try {
-      const resp = await fetch('/api/public/status', { cache: 'no-store' });
+      const qs = activeSessionId ? `?sessionId=${encodeURIComponent(activeSessionId)}` : '';
+      const resp = await fetch(`/api/public/status${qs}`, { cache: 'no-store' });
       const data = await resp.json();
       if (!data?.ok) return;
 
       if (data.connectUrl) shareUrl = data.connectUrl;
 
+      const totalConnected = Number(data.totalConnected) || 0;
+      const activeOnline = Number(data.activeOnline) || 0;
+      $('pub-total-badge').textContent = `Waliounganisha: ${totalConnected}`;
+      $('pub-total-count').textContent = String(totalConnected);
+      $('pub-online-count').textContent = String(activeOnline);
+
       const ka = data.keepAlive || {};
-      $('pub-keepalive-state').textContent = ka.active ? 'Active' : 'Standby';
-      $('pub-ping-meta').textContent = `Pings: ${ka.totalPings || 0} · Uptime: ${formatUptime(ka.uptimeSeconds)}`;
+      $('pub-ping-meta').textContent = `Keep-Alive: ${ka.active ? 'Active' : 'Standby'} · Pings: ${ka.totalPings || 0} · Uptime: ${formatUptime(ka.uptimeSeconds)}`;
 
-      const isLocked = Boolean(data.connected && data.sessionLocked);
-      const badge = $('pub-status-badge');
+      const pairingEnabled = data.publicPairingEnabled !== false;
+      $('pub-pair-btn').disabled = !pairingEnabled;
+      $('pub-qr-btn').disabled = !pairingEnabled;
+      if (!pairingEnabled) {
+        showNotice('Uunganishaji wa umma umefungwa kwa sasa na mmiliki.', '');
+      }
+
+      const mine = data.mySession;
+      if (!mine) return;
+
       const qrImg = $('pub-qr-img');
-      const lockedPanel = $('pub-locked-panel');
+      const connectedPanel = $('pub-connected-panel');
       const empty = $('pub-qr-empty');
-      const pairBtn = $('pub-pair-btn');
-      const phoneInput = $('pub-phone');
 
-      if (isLocked) {
-        renderLockedBadge(badge, 'Connected & Locked');
-        $('pub-qr-label').textContent = 'Live 24/7';
+      if (mine.connected) {
         qrImg.classList.add('hidden');
         empty.classList.add('hidden');
-        lockedPanel.classList.remove('hidden');
-        $('pub-locked-desc').textContent = `Imeunganishwa kama ${data.browserLabel || 'Google Chrome (Ubuntu)'}. Bot inaendelea kufanya kazi hata ukiwa offline.`;
-        $('pub-locked-meta').textContent = data.verifiedAt
-          ? `Verified · ${new Date(data.verifiedAt).toLocaleTimeString()}`
-          : 'Verified live';
-        pairBtn.disabled = true;
-        phoneInput.disabled = true;
+        connectedPanel.classList.remove('hidden');
+        $('pub-connected-desc').textContent = `Imeunganishwa${mine.name ? ` kama ${mine.name}` : ''}. Bot yako iko live saa 24 — andika .menu kwenye WhatsApp.`;
+        $('pub-connected-meta').textContent = mine.phoneMasked
+          ? `${mine.phoneMasked} · ${mine.method === 'qr' ? 'QR Scan' : 'Pairing Code'}`
+          : 'Live 24/7';
+        $('pub-qr-label').textContent = 'Imeunganishwa';
+        $('pub-qr-btn').textContent = 'Scan Namba Nyingine';
+        $('pub-pair-another').classList.remove('hidden');
         $('pub-pair-result').classList.add('hidden');
+        showNotice('Hongera! WhatsApp yako imeunganishwa na imehesabiwa.', 'ok');
         return;
       }
 
-      if (!data.publicPairingEnabled) {
-        pairBtn.disabled = true;
-        phoneInput.disabled = true;
-        showNotice('Uunganishaji wa umma umefungwa kwa sasa na mmiliki.', '');
-      } else {
-        pairBtn.disabled = false;
-        phoneInput.disabled = false;
-      }
-
-      badge.textContent = data.qrAvailable ? 'Waiting for scan' : (data.connectionStatus || 'Connecting');
-      $('pub-qr-label').textContent = data.qrAvailable ? 'Scan sasa' : 'Subiri';
-      lockedPanel.classList.add('hidden');
-
-      if (data.qrAvailable && data.qrDataUrl && data.publicPairingEnabled) {
-        qrImg.src = data.qrDataUrl;
-        qrImg.classList.remove('hidden');
-        empty.classList.add('hidden');
-      } else {
-        qrImg.classList.add('hidden');
-        empty.classList.remove('hidden');
-        if (!data.publicPairingEnabled) {
-          $('pub-empty-title').textContent = 'Imefungwa kwa sasa';
-          $('pub-empty-desc').textContent = 'Wasiliana na mmiliki wa bot ili akuunganishe.';
+      if (mine.method === 'qr' || lastMode === 'qr') {
+        connectedPanel.classList.add('hidden');
+        if (mine.qrAvailable && mine.qrDataUrl) {
+          qrImg.src = mine.qrDataUrl;
+          qrImg.classList.remove('hidden');
+          empty.classList.add('hidden');
+          $('pub-qr-label').textContent = 'Scan sasa';
+          $('pub-qr-btn').textContent = 'Refresh QR';
         } else {
-          $('pub-empty-title').textContent = 'Inaandaa QR Code';
-          $('pub-empty-desc').textContent = 'QR code itaonekana hapa punde au tumia Pairing Code upande wa kushoto.';
+          qrImg.classList.add('hidden');
+          empty.classList.remove('hidden');
+          $('pub-empty-title').textContent = mine.status === 'completing_link' ? 'Inakamilisha muunganisho...' : 'Inaandaa QR Code...';
+          $('pub-empty-desc').textContent = 'Subiri sekunde chache QR code yako itaonekana hapa.';
+        }
+      } else if (mine.method === 'pair') {
+        if (mine.status === 'completing_link') {
+          $('pub-pair-status-hint').textContent = 'Code imekubaliwa! Inakamilisha kuunganisha WhatsApp...';
+        } else if (mine.status === 'error' || mine.status === 'logged_out') {
+          showNotice(mine.lastError || 'Session imekatika. Omba code mpya.', 'error');
         }
       }
     } catch {
-      $('pub-status-badge').textContent = 'Offline';
+      $('pub-total-badge').textContent = 'Offline';
     }
   }
 
@@ -126,10 +143,20 @@
         showNotice(data.error || 'Imeshindwa kutengeneza pairing code.', 'error');
         return;
       }
+      activeSessionId = data.sessionId || '';
+      lastMode = 'pair';
+      try {
+        if (activeSessionId) sessionStorage.setItem('tanza_connect_sid', activeSessionId);
+      } catch {}
       lastCode = data.pairingCode || '';
       $('pub-pair-code').textContent = lastCode || '----';
+      $('pub-pair-status-hint').textContent =
+        'Fungua WhatsApp → Linked Devices → Link a device → Link with phone number instead.';
       $('pub-pair-result').classList.remove('hidden');
-      showNotice('Pairing code iko tayari. Iweke kwenye WhatsApp → Linked Devices.', 'ok');
+      $('pub-pair-another').classList.remove('hidden');
+      $('pub-connected-panel').classList.add('hidden');
+      showNotice('Pairing code yako iko tayari! Watu wengine pia wanaweza kuunganisha muda wowote.', 'ok');
+      refreshStatus();
     } catch (err) {
       showNotice(err.message || 'Hitilafu ya mtandao.', 'error');
     } finally {
@@ -137,6 +164,49 @@
       btn.textContent = 'Pata Pairing Code';
     }
   });
+
+  $('pub-qr-btn').addEventListener('click', async () => {
+    const btn = $('pub-qr-btn');
+    btn.disabled = true;
+    btn.textContent = 'Inaandaa QR...';
+    showNotice('', '');
+    try {
+      const resp = await fetch('/api/public/qr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Tanza-MD' },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        showNotice(data.error || 'Imeshindwa kuandaa QR code.', 'error');
+        return;
+      }
+      activeSessionId = data.sessionId || '';
+      lastMode = 'qr';
+      try {
+        if (activeSessionId) sessionStorage.setItem('tanza_connect_sid', activeSessionId);
+      } catch {}
+      if (data.qrAvailable && data.qrDataUrl) {
+        $('pub-qr-img').src = data.qrDataUrl;
+        $('pub-qr-img').classList.remove('hidden');
+        $('pub-qr-empty').classList.add('hidden');
+        $('pub-connected-panel').classList.add('hidden');
+        $('pub-qr-label').textContent = 'Scan sasa';
+      } else {
+        $('pub-qr-empty').classList.remove('hidden');
+        $('pub-empty-title').textContent = 'Inaandaa QR Code...';
+        $('pub-empty-desc').textContent = 'Subiri sekunde chache itaonekana hapa.';
+      }
+      refreshStatus();
+    } catch (err) {
+      showNotice(err.message || 'Hitilafu ya mtandao.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tengeneza QR Code';
+    }
+  });
+
+  $('pub-pair-another').addEventListener('click', resetForNewUser);
 
   $('pub-copy-code').addEventListener('click', () => {
     if (!lastCode) return;
@@ -152,7 +222,10 @@
     });
   });
 
-  $('pub-refresh-btn').addEventListener('click', refreshStatus);
+  try {
+    const saved = sessionStorage.getItem('tanza_connect_sid') || '';
+    if (saved) activeSessionId = saved;
+  } catch {}
 
   refreshStatus();
   setInterval(refreshStatus, 2500);

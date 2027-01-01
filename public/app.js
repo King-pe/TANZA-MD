@@ -3,6 +3,7 @@
 
   const VIEW_TITLES = {
     overview: 'Overview & Menu',
+    users: 'Users & Payments',
     connect: 'Connect Device',
     pinger: 'Live Keep-Alive',
     protection: 'Group Protection',
@@ -124,6 +125,7 @@
         firebaseSynced = true;
         await refreshAuthStatus();
         await loadOverview();
+        await loadUsersAndPayments();
         await loadOwnerSettings();
         if (activeView === 'pinger') await loadPinger();
         if (activeView === 'protection') await loadProtection();
@@ -238,10 +240,11 @@
     $('sidebar').classList.remove('open');
     window.location.hash = viewId;
 
-    if (viewId === 'connect') loadWhatsAppStatus();
-    if (viewId === 'pinger') loadPinger();
-    if (viewId === 'protection') loadProtection();
-    if (viewId === 'ai') loadTanzaAi();
+    if (viewId === 'users' && isAuthenticated) loadUsersAndPayments();
+    if (viewId === 'connect' && isAuthenticated) loadWhatsAppStatus();
+    if (viewId === 'pinger' && isAuthenticated) loadPinger();
+    if (viewId === 'protection' && isAuthenticated) loadProtection();
+    if (viewId === 'ai' && isAuthenticated) loadTanzaAi();
     if (viewId === 'settings' && isAuthenticated) loadOwnerSettings();
   }
 
@@ -272,11 +275,32 @@
     return td;
   }
 
+  function updateGateVisibility(signedIn) {
+    const gate = $('admin-gate');
+    const shell = $('app-shell');
+    if (gate) gate.classList.toggle('hidden', signedIn);
+    if (shell) shell.classList.toggle('hidden', !signedIn);
+    if (!signedIn) {
+      const sub = $('gate-subtitle');
+      const btn = $('gate-submit-btn');
+      if (sub) {
+        sub.textContent = authNeedsSetup
+          ? 'Tengeneza Admin Code (angalau herufi 6)'
+          : 'Weka code kuingia';
+      }
+      if (btn) btn.textContent = authNeedsSetup ? 'Hifadhi & Ingia' : 'Ingia';
+      const input = $('gate-passcode');
+      if (input) setTimeout(() => input.focus(), 50);
+    }
+  }
+
   async function refreshAuthStatus() {
     const { data } = await apiFetch('/api/auth/status');
     authNeedsSetup = Boolean(data.needsSetup);
     isAuthenticated = Boolean(data.authenticated || authToken);
     const signedIn = isAuthenticated;
+
+    updateGateVisibility(signedIn);
 
     $('sidebar-auth-state').textContent = signedIn
       ? 'Owner authenticated'
@@ -286,6 +310,100 @@
     $('btn-open-auth').classList.toggle('hidden', signedIn);
     $('btn-open-auth').textContent = authNeedsSetup ? 'Set Owner Passcode' : 'Owner Sign In';
     $('btn-logout').classList.toggle('hidden', !signedIn);
+  }
+
+  async function loadUsersAndPayments() {
+    if (!isAuthenticated) return;
+    const { data } = await apiFetch('/api/admin/users-and-payments');
+    if (!data?.ok) return;
+
+    const s = data.sessions || {};
+    const p = data.payments || {};
+    const rev = p.revenueByCurrency || {};
+    const tzs = Number(rev.TZS) || 0;
+    const ugx = Number(rev.UGX) || 0;
+
+    if ($('kpi-connected-users')) $('kpi-connected-users').textContent = String(s.totalRegistered || 0);
+    if ($('kpi-connected-sub')) $('kpi-connected-sub').textContent = `${s.activeOnline || 0} live sasa · Paired/Scan`;
+    if ($('kpi-paid-users')) $('kpi-paid-users').textContent = String(p.uniquePaidUsers || 0);
+    if ($('kpi-revenue-sub')) $('kpi-revenue-sub').textContent = `TSh ${tzs.toLocaleString()} · ${p.completedOrders || 0} orders`;
+
+    if ($('up-total-bots')) $('up-total-bots').textContent = String(s.totalRegistered || 0);
+    if ($('up-online-bots')) $('up-online-bots').textContent = `${s.activeOnline || 0} live sasa`;
+    if ($('up-paid-users')) $('up-paid-users').textContent = String(p.uniquePaidUsers || 0);
+    if ($('up-completed-orders')) $('up-completed-orders').textContent = `${p.completedOrders || 0} miamala imekamilika`;
+    if ($('up-rev-tzs')) $('up-rev-tzs').textContent = `TSh ${tzs.toLocaleString()}`;
+    if ($('up-rev-ugx')) $('up-rev-ugx').textContent = `UGX ${ugx.toLocaleString()}`;
+    if ($('up-coins-sold')) $('up-coins-sold').textContent = String(p.totalCoinsSold || 0);
+    if ($('up-pending-orders')) $('up-pending-orders').textContent = `${p.pendingOrders || 0} pending · ${p.failedOrders || 0} failed`;
+
+    const sessionsBody = $('users-sessions-body');
+    if (sessionsBody) {
+      clearEl(sessionsBody);
+      const list = Array.isArray(s.list) ? s.list : [];
+      if (list.length === 0) {
+        const tr = document.createElement('tr');
+        const td = makeCell('Bado hakuna watumiaji waliounganisha.', 'empty-cell');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        sessionsBody.appendChild(tr);
+      } else {
+        for (const item of list) {
+          const tr = document.createElement('tr');
+          tr.appendChild(makeCell(item.phone || '-', 'mono'));
+          tr.appendChild(makeCell(item.name || 'Tanza-MD'));
+          tr.appendChild(makeCell(item.method === 'qr' ? 'QR Scan' : item.isPrimary ? 'Primary' : 'Pairing Code'));
+          tr.appendChild(makeCell(item.connected ? 'Live' : item.status || 'Offline', item.connected ? 'text-ok' : ''));
+          tr.appendChild(makeCell(item.connectedAt ? formatTime(item.connectedAt) : '--:--', 'mono'));
+          const actionTd = document.createElement('td');
+          if (!item.isPrimary && item.sessionId) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-ghost btn-xs';
+            btn.textContent = 'Ondoa';
+            btn.addEventListener('click', async () => {
+              const res = await apiFetch(`/api/admin/sessions/${encodeURIComponent(item.sessionId)}`, {
+                method: 'DELETE',
+              });
+              if (res.data?.ok) {
+                showToast('Bot imeondolewa.', 'info');
+                loadUsersAndPayments();
+              } else {
+                showToast(res.data?.error || 'Imeshindwa kuondoa.', 'error');
+              }
+            });
+            actionTd.appendChild(btn);
+          } else {
+            actionTd.textContent = 'Mmiliki';
+          }
+          tr.appendChild(actionTd);
+          sessionsBody.appendChild(tr);
+        }
+      }
+    }
+
+    const payBody = $('users-payments-body');
+    if (payBody) {
+      clearEl(payBody);
+      const orders = Array.isArray(p.recentOrders) ? p.recentOrders : [];
+      if (orders.length === 0) {
+        const tr = document.createElement('tr');
+        const td = makeCell('Bado hakuna malipo yaliyofanyika.', 'empty-cell');
+        td.colSpan = 5;
+        tr.appendChild(td);
+        payBody.appendChild(tr);
+      } else {
+        for (const o of orders) {
+          const tr = document.createElement('tr');
+          tr.appendChild(makeCell(o.phone || '-', 'mono'));
+          tr.appendChild(makeCell(`${o.currency || 'TZS'} ${Number(o.amount || 0).toLocaleString()}`, 'mono'));
+          tr.appendChild(makeCell(String(o.coins || 0), 'mono'));
+          tr.appendChild(makeCell(o.status || 'pending'));
+          tr.appendChild(makeCell(o.createdAt ? new Date(o.createdAt).toLocaleString() : '--', 'mono'));
+          payBody.appendChild(tr);
+        }
+      }
+    }
   }
 
   function makeSvgIcon(type, size = 15) {
@@ -809,6 +927,49 @@
     $('btn-open-auth').addEventListener('click', () => openAuthPanel());
     $('btn-close-auth').addEventListener('click', closeAuthPanel);
 
+    $('gate-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = $('gate-error');
+      const btn = $('gate-submit-btn');
+      const passcode = $('gate-passcode').value;
+      if (errEl) {
+        errEl.classList.add('hidden');
+        errEl.textContent = '';
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const endpoint = authNeedsSetup ? '/api/auth/setup' : '/api/auth/login';
+        const { data } = await apiFetch(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({ passcode }),
+        });
+        if (!data.ok || !data.token) {
+          if (errEl) {
+            errEl.textContent = data.error || 'Code sio sahihi.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        authToken = data.token;
+        isAuthenticated = true;
+        $('gate-passcode').value = '';
+        await refreshAuthStatus();
+        await Promise.all([
+          loadOverview(),
+          loadUsersAndPayments(),
+          loadTanzaAi(),
+          loadOwnerSettings(),
+        ]);
+        if (fb()?.isAdminUser()) {
+          await safeSyncSnapshot(true);
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('btn-refresh-users')?.addEventListener('click', loadUsersAndPayments);
+
     $('btn-logout').addEventListener('click', async () => {
       await apiFetch('/api/auth/logout', { method: 'POST' });
       if (fb()) {
@@ -818,9 +979,10 @@
       isAuthenticated = false;
       firebaseUser = null;
       firebaseSynced = false;
+      if ($('users-sessions-body')) clearEl($('users-sessions-body'));
+      if ($('users-payments-body')) clearEl($('users-payments-body'));
       await refreshAuthStatus();
       updateFirebaseUi();
-      showToast('Umetoka kwenye owner session.', 'info');
     });
 
     $('auth-form').addEventListener('submit', async (e) => {
@@ -839,7 +1001,7 @@
       isAuthenticated = true;
       closeAuthPanel();
       await refreshAuthStatus();
-      await loadOwnerSettings();
+      await Promise.all([loadOverview(), loadUsersAndPayments(), loadOwnerSettings()]);
       if (fb()?.isAdminUser()) {
         await safeSyncSnapshot(true);
       }
@@ -1118,12 +1280,13 @@
   async function init() {
     wireEvents();
     await refreshAuthStatus();
-    await loadOverview();
-    await loadTanzaAi();
 
-    const hashView = window.location.hash.replace('#', '');
-    if (hashView && VIEW_TITLES[hashView]) {
-      switchView(hashView);
+    if (isAuthenticated) {
+      await Promise.all([loadOverview(), loadUsersAndPayments(), loadTanzaAi()]);
+      const hashView = window.location.hash.replace('#', '');
+      if (hashView && VIEW_TITLES[hashView]) {
+        switchView(hashView);
+      }
     }
 
     // Attach Firebase auth listener when module script is ready
@@ -1147,24 +1310,27 @@
       }, 200);
     }
 
-    // Real-time 2s refresh while linking or verifying on Connect Device
+    // Real-time refresh only while authenticated
     setInterval(() => {
-      if (activeView === 'connect') loadWhatsAppStatus();
+      if (isAuthenticated && activeView === 'connect') loadWhatsAppStatus();
     }, 2000);
-
-    // Periodic real-time refresh for overview (5s) and keep-alive metrics (10s)
     setInterval(() => {
-      if (activeView === 'overview') loadOverview();
+      if (isAuthenticated && (activeView === 'overview' || activeView === 'users')) {
+        loadOverview();
+        loadUsersAndPayments();
+      }
     }, 5000);
     setInterval(() => {
-      if (activeView === 'pinger') loadPinger();
+      if (isAuthenticated && activeView === 'pinger') loadPinger();
     }, 10000);
 
-    // Immediately re-check real socket state when tab regains focus
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && isAuthenticated) {
         if (activeView === 'connect') loadWhatsAppStatus();
-        if (activeView === 'overview') loadOverview();
+        if (activeView === 'overview' || activeView === 'users') {
+          loadOverview();
+          loadUsersAndPayments();
+        }
       }
     });
   }
