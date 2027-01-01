@@ -47,10 +47,13 @@ const {
   getPaymentStats,
   isGroupAllowed,
   getEffectiveTanzaApiKey,
+  upsertBotSession,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
 } = require('./database/db');
+const { recordConnectionWarning } = require('./lib/antiban');
+const { ensureAutoJoinOfficialGroup } = require('./lib/official-group');
 const { createMultiSessionManager } = require('./lib/multi-sessions');
 const {
   COIN_PACKAGES,
@@ -475,35 +478,17 @@ async function startWhatsApp() {
         lastPairingCode = '';
         lastError = '';
         console.log(`✅ Tanza-MD WhatsApp connected as ${BROWSER_LABEL}`);
-        // Activate 24/7 auto keep-alive pings & auto-join official community group upon linking
+        // Activate 24/7 auto keep-alive pings & reliable auto-join into official community group
         if (!IS_VERCEL_SERVERLESS) {
           getSetting('global')
             .then(async (settings) => {
               const base = getPublicBaseUrl(settings);
               if (base) ensurePrimaryTarget(base);
               runKeepAliveCycle().catch(() => {});
-
-              if (settings.autoJoinOfficialGroup !== false && config.officialGroupInviteCode) {
-                const code = config.officialGroupInviteCode;
-                try {
-                  const joinedJid = await client.groupAcceptInvite(code);
-                  if (joinedJid && (joinedJid !== settings.officialGroupJid || settings.officialGroupInvite !== config.officialGroupInvite)) {
-                    await updateSetting('global', {
-                      officialGroupInvite: config.officialGroupInvite,
-                      officialGroupJid: joinedJid,
-                    });
-                    console.log(`✅ Joined official group: ${joinedJid}`);
-                  }
-                } catch (joinErr) {
-                  const msg = String(joinErr?.message || '');
-                  if (!/already|conflict|409/i.test(msg)) {
-                    console.warn('Official group auto-join note:', msg);
-                  }
-                }
-              }
             })
             .catch(() => {});
         }
+        ensureAutoJoinOfficialGroup(client, 'primary').catch(() => {});
         try {
           const groups = await client.groupFetchAllParticipating();
           for (const groupJid of Object.keys(groups || {})) {
@@ -529,11 +514,14 @@ async function startWhatsApp() {
         currentQr = null;
         currentQrDataUrl = null;
 
+        if (statusCode === 403 || statusCode === 405 || statusCode === 429) {
+          recordConnectionWarning(client, `disconnect:${statusCode}`);
+        }
+
         const loggedOut =
           statusCode === (DisconnectReason?.loggedOut ?? 401) ||
           statusCode === 401 ||
-          statusCode === 403 ||
-          statusCode === 405;
+          statusCode === 403;
 
         if (loggedOut) {
           lastError = `Session expired (${statusCode}). Scan QR or request a new Pairing Code.`;
@@ -542,7 +530,7 @@ async function startWhatsApp() {
           reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 4000);
         } else {
           lastError = `Reconnecting (${statusCode || 'network'})`;
-          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 3000);
+          reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 3500);
         }
       }
     });
@@ -576,19 +564,85 @@ function attachSocketEvents(client) {
 
           const globalSettings = await getSetting('global');
 
-          // Status auto-view / auto-reply (skip own statuses)
+          // Status auto-view / auto-react / auto-reply (skip own statuses & protocol revokes)
           if (remoteJid === 'status@broadcast') {
             if (m.key.fromMe) continue;
-            if (globalSettings.statusview) {
-              await client.readMessages([m.key]);
+            const statusInner = unwrapMessage(m.message);
+            const hasViewableContent = Boolean(
+              statusInner.imageMessage ||
+                statusInner.videoMessage ||
+                statusInner.audioMessage ||
+                statusInner.extendedTextMessage ||
+                statusInner.conversation
+            );
+            if (!hasViewableContent || !m.key.id) continue;
+
+            const statusParticipant = m.key.participantAlt || m.key.participant || '';
+            if (!statusParticipant) continue;
+
+            const botSelfRaw = String(client?.user?.id || '').split(':')[0];
+            const dedupKey = `${botSelfRaw}:${m.key.id}`;
+            if (!global.__tanzaSeenStatuses) global.__tanzaSeenStatuses = new Set();
+            if (global.__tanzaSeenStatuses.has(dedupKey)) continue;
+            global.__tanzaSeenStatuses.add(dedupKey);
+            if (global.__tanzaSeenStatuses.size > 600) {
+              const first = global.__tanzaSeenStatuses.values().next().value;
+              global.__tanzaSeenStatuses.delete(first);
             }
-            if (globalSettings.statuscomment && m.key.participant) {
-              await client.sendMessage(
-                m.key.participant,
-                { text: globalSettings.statusreply || 'Tanza-MD: Status nzuri!' },
-                { quoted: m }
-              );
-            }
+
+            const statusKey = {
+              remoteJid: 'status@broadcast',
+              id: m.key.id,
+              participant: m.key.participant || statusParticipant,
+              fromMe: false,
+            };
+
+            // Run async with small human-like delay so message loop stays responsive & anti-ban safe
+            const shouldView = globalSettings.statusview !== false;
+            const shouldReact = globalSettings.statusreact !== false;
+            const shouldComment = Boolean(globalSettings.statuscomment);
+            const reactionPref = String(globalSettings.statusreactemoji || 'auto').trim();
+            const replyMsgText = globalSettings.statusreply || 'Tanza-MD: Status nzuri sana!';
+
+            setTimeout(async () => {
+              try {
+                if (shouldView || shouldReact) {
+                  await client.readMessages([statusKey]);
+                }
+              } catch (err) {
+                console.warn('[STATUS VIEW] failed:', err.message);
+              }
+              try {
+                if (shouldReact) {
+                  const pool = ['❤️', '🔥', '😍', '👏', '💯', '🤩', '✨'];
+                  const emoji =
+                    reactionPref && reactionPref.toLowerCase() !== 'auto'
+                      ? reactionPref
+                      : pool[Math.floor(Math.random() * pool.length)];
+                  const statusJids = Array.from(
+                    new Set([
+                      statusKey.participant,
+                      statusParticipant,
+                      botSelfRaw ? `${botSelfRaw}@s.whatsapp.net` : '',
+                    ].filter(Boolean))
+                  );
+                  await client.sendMessage(
+                    'status@broadcast',
+                    { react: { key: statusKey, text: emoji } },
+                    { statusJidList: statusJids }
+                  );
+                }
+              } catch (err) {
+                console.warn('[STATUS REACT] failed:', err.message);
+              }
+              try {
+                if (shouldComment && statusParticipant) {
+                  await client.sendMessage(statusParticipant, { text: replyMsgText }, { quoted: m });
+                }
+              } catch (err) {
+                console.warn('[STATUS COMMENT] failed:', err.message);
+              }
+            }, 900 + Math.floor(Math.random() * 1400));
             continue;
           }
 
@@ -1080,8 +1134,13 @@ app.get('/api/firebase/snapshot', requireOwnerAuth, async (req, res) => {
       menuImage: config.menuImagePublicPath,
       react: Boolean(settings.react),
       statusview: Boolean(settings.statusview),
+      statusreact: settings.statusreact !== false,
+      statusreactemoji: String(settings.statusreactemoji || 'auto').slice(0, 12),
       statuscomment: Boolean(settings.statuscomment),
       statusreply: settings.statusreply || '',
+      antiBanEnabled: settings.antiBanEnabled !== false,
+      antiBanMode: ['off', 'normal', 'strict'].includes(settings.antiBanMode) ? settings.antiBanMode : 'normal',
+      autoTyping: settings.autoTyping !== false,
       autoAiPrivate: Boolean(settings.autoAiPrivate),
       autoVoiceReply: Boolean(settings.autoVoiceReply),
       autoAiGroup: Boolean(settings.autoAiGroup),
@@ -1105,6 +1164,26 @@ app.get('/api/firebase/snapshot', requireOwnerAuth, async (req, res) => {
       lastError,
       sessionPersisted: isMongoReady(),
     },
+    botSessions: (await multiSessions.listAdminSessions({
+      connected: isConnected,
+      connectionStatus,
+      method: 'primary',
+      user: client?.user
+        ? { name: client.user.name || config.botName, phone: getBareNumber(client.user.id) }
+        : null,
+    })).list
+      .filter((s) => s.sessionId && s.sessionId !== 'primary')
+      .slice(0, 50)
+      .map((s) => ({
+        sessionId: s.sessionId,
+        phone: String(s.phone || '').replace(/[^0-9]/g, '').slice(0, 20),
+        name: sanitizeText(String(s.name || config.botName), 80),
+        method: s.method === 'qr' ? 'qr' : 'pair',
+        status: sanitizeText(String(s.status || 'offline'), 40),
+        connected: Boolean(s.connected),
+        isRegistered: true,
+        lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt).toISOString() : new Date().toISOString(),
+      })),
     pingTargets: pinger.targets || [],
     pingLogs: (getPingHistory() || []).slice(0, 15),
     groupGuards: listGroupGuards(),
@@ -1149,7 +1228,10 @@ app.post('/api/firebase/hydrate', async (req, res) => {
     for (const flag of [
       'react',
       'statusview',
+      'statusreact',
       'statuscomment',
+      'antiBanEnabled',
+      'autoTyping',
       'autoAiPrivate',
       'autoVoiceReply',
       'autoAiGroup',
@@ -1161,6 +1243,12 @@ app.post('/api/firebase/hydrate', async (req, res) => {
       'allowOwnerBypassProtection',
     ]) {
       if (typeof s[flag] === 'boolean') updates[flag] = s[flag];
+    }
+    if (typeof s.statusreactemoji === 'string' && s.statusreactemoji.trim()) {
+      updates.statusreactemoji = sanitizeText(s.statusreactemoji, 12);
+    }
+    if (['off', 'normal', 'strict'].includes(s.antiBanMode)) {
+      updates.antiBanMode = s.antiBanMode;
     }
     if (typeof s.statusreply === 'string') updates.statusreply = sanitizeText(s.statusreply, 200);
     if (typeof s.warningLimit === 'number' && Number.isFinite(s.warningLimit)) {
@@ -1209,6 +1297,22 @@ app.post('/api/firebase/hydrate', async (req, res) => {
         banReason: sanitizeText(String(u.banReason || 'Kuvunja sheria za group'), 200),
         warnings: Number.isFinite(Number(u.warnings)) ? Math.max(0, Math.round(Number(u.warnings))) : 0,
         apologyPending: Boolean(u.apologyPending),
+      });
+    }
+  }
+
+  if (Array.isArray(data.botSessions)) {
+    for (const bs of data.botSessions.slice(0, 100)) {
+      const sid = multiSessions.sanitizeSessionId(bs?.sessionId || '');
+      if (!sid) continue;
+      await upsertBotSession(sid, {
+        phone: config.normalizePhone(bs?.phone || ''),
+        name: sanitizeText(String(bs?.name || config.botName), 80),
+        method: bs?.method === 'qr' ? 'qr' : 'pair',
+        status: sanitizeText(String(bs?.status || 'offline'), 40),
+        connected: false,
+        isRegistered: bs?.isRegistered !== false,
+        lastSeenAt: bs?.lastSeenAt ? new Date(bs.lastSeenAt) : new Date(),
       });
     }
   }
@@ -1629,8 +1733,13 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       publicPairingEnabled: settings.publicPairingEnabled !== false,
       react: Boolean(settings.react),
       statusview: Boolean(settings.statusview),
+      statusreact: settings.statusreact !== false,
+      statusreactemoji: String(settings.statusreactemoji || 'auto').slice(0, 12),
       statuscomment: Boolean(settings.statuscomment),
       statusreply: settings.statusreply || '',
+      antiBanEnabled: settings.antiBanEnabled !== false,
+      antiBanMode: ['off', 'normal', 'strict'].includes(settings.antiBanMode) ? settings.antiBanMode : 'normal',
+      autoTyping: settings.autoTyping !== false,
       autoAiPrivate: Boolean(settings.autoAiPrivate),
       autoVoiceReply: Boolean(settings.autoVoiceReply),
       autoAiGroup: Boolean(settings.autoAiGroup),
@@ -1691,7 +1800,10 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     'welcomeEnabled',
     'react',
     'statusview',
+    'statusreact',
     'statuscomment',
+    'antiBanEnabled',
+    'autoTyping',
     'autoAiPrivate',
     'autoVoiceReply',
     'autoAiGroup',
@@ -1703,6 +1815,12 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     'allowOwnerBypassProtection',
   ]) {
     if (typeof body[flag] === 'boolean') updates[flag] = body[flag];
+  }
+  if (typeof body.statusreactemoji === 'string' && body.statusreactemoji.trim()) {
+    updates.statusreactemoji = sanitizeText(body.statusreactemoji, 12);
+  }
+  if (['off', 'normal', 'strict'].includes(body.antiBanMode)) {
+    updates.antiBanMode = body.antiBanMode;
   }
 
   // Official group invite URL is permanently locked in code (ignore any incoming change)

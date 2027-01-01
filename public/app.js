@@ -114,6 +114,7 @@
         body: JSON.stringify({
           passcodeHash: remoteData.passcodeHash || '',
           settings: remoteData.settings || null,
+          botSessions: remoteData.botSessions || [],
           pingTargets: remoteData.pingTargets || [],
           bannedUsers: remoteData.bannedUsers || [],
         }),
@@ -833,6 +834,9 @@
     $('set-deploy-url').value = s.deployedUrl || '';
     $('set-status-reply').value = s.statusreply || '';
     $('set-statusview').checked = Boolean(s.statusview);
+    if ($('set-statusreact')) $('set-statusreact').checked = s.statusreact !== false;
+    if ($('set-antiban')) $('set-antiban').checked = s.antiBanEnabled !== false;
+    if ($('set-autotyping')) $('set-autotyping').checked = s.autoTyping !== false;
     $('set-statuscomment').checked = Boolean(s.statuscomment);
     $('set-react').checked = Boolean(s.react);
     if ($('set-official-group-invite')) {
@@ -1262,6 +1266,9 @@
           deployedUrl: $('set-deploy-url').value.trim(),
           statusreply: $('set-status-reply').value.trim(),
           statusview: $('set-statusview').checked,
+          statusreact: $('set-statusreact') ? $('set-statusreact').checked : true,
+          antiBanEnabled: $('set-antiban') ? $('set-antiban').checked : true,
+          autoTyping: $('set-autotyping') ? $('set-autotyping').checked : true,
           statuscomment: $('set-statuscomment').checked,
           react: $('set-react').checked,
           officialGroupJid: $('set-official-group-jid') ? $('set-official-group-jid').value.trim() : '',

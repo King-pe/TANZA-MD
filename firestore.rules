@@ -78,7 +78,8 @@ service cloud.firestore {
       return data.keys().hasAll(['mode', 'prefix', 'ownerUid', 'updatedAt'])
         && data.keys().hasOnly([
           'botName', 'mode', 'prefix', 'ownerNumber', 'deployedUrl', 'pingIntervalMs',
-          'menuImage', 'react', 'statusview', 'statuscomment', 'statusreply',
+          'menuImage', 'react', 'statusview', 'statusreact', 'statusreactemoji',
+          'statuscomment', 'statusreply', 'antiBanEnabled', 'antiBanMode', 'autoTyping',
           'autoAiPrivate', 'autoAiGroup', 'antiKickEnabled', 'autoRejoinEnabled',
           'antiRogueAdminEnabled', 'ruleModerationEnabled', 'blockLinks',
           'warningLimit', 'allowOwnerBypassProtection', 'bannedWords',
@@ -96,8 +97,13 @@ service cloud.firestore {
         && (!('menuImage' in data) || isStringBounded(data.menuImage, 0, 300))
         && (!('react' in data) || data.react is bool)
         && (!('statusview' in data) || data.statusview is bool)
+        && (!('statusreact' in data) || data.statusreact is bool)
+        && (!('statusreactemoji' in data) || isStringBounded(data.statusreactemoji, 0, 12))
         && (!('statuscomment' in data) || data.statuscomment is bool)
         && (!('statusreply' in data) || isStringBounded(data.statusreply, 0, 200))
+        && (!('antiBanEnabled' in data) || data.antiBanEnabled is bool)
+        && (!('antiBanMode' in data) || data.antiBanMode in ['off', 'normal', 'strict'])
+        && (!('autoTyping' in data) || data.autoTyping is bool)
         && (!('autoAiPrivate' in data) || data.autoAiPrivate is bool)
         && (!('autoAiGroup' in data) || data.autoAiGroup is bool)
         && (!('antiKickEnabled' in data) || data.antiKickEnabled is bool)
@@ -222,6 +228,26 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidBotSession(data) {
+      return data.keys().hasAll(['sessionId', 'method', 'status', 'connected', 'isRegistered', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'sessionId', 'phone', 'name', 'method', 'status',
+          'connected', 'isRegistered', 'lastSeenAt', 'ownerUid', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && isStringBounded(data.sessionId, 4, 64)
+        && data.method in ['pair', 'qr']
+        && isStringBounded(data.status, 1, 40)
+        && data.connected is bool
+        && data.isRegistered is bool
+        && (!('phone' in data) || (isStringBounded(data.phone, 0, 20) && data.phone.matches('^[0-9]*$')))
+        && (!('name' in data) || isStringBounded(data.name, 0, 80))
+        && (!('lastSeenAt' in data) || isStringBounded(data.lastSeenAt, 0, 64))
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminUid));
@@ -284,7 +310,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'botName', 'mode', 'prefix', 'ownerNumber', 'deployedUrl', 'pingIntervalMs',
-          'menuImage', 'react', 'statusview', 'statuscomment', 'statusreply',
+          'menuImage', 'react', 'statusview', 'statusreact', 'statusreactemoji',
+          'statuscomment', 'statusreply', 'antiBanEnabled', 'antiBanMode', 'autoTyping',
           'autoAiPrivate', 'autoAiGroup', 'antiKickEnabled', 'autoRejoinEnabled',
           'antiRogueAdminEnabled', 'ruleModerationEnabled', 'blockLinks',
           'warningLimit', 'allowOwnerBypassProtection', 'bannedWords',
@@ -314,6 +341,28 @@ service cloud.firestore {
           'name', 'lastError', 'sessionPersisted', 'updatedAt'
         ]);
       allow delete: if isValidId(deviceId) && deviceId == 'whatsapp' && isAdmin();
+    }
+
+    match /botSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidBotSession(incoming())
+        && incoming().sessionId == sessionId
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidBotSession(incoming())
+        && isAdmin()
+        && incoming().sessionId == existing().sessionId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phone', 'name', 'method', 'status', 'connected', 'isRegistered', 'lastSeenAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(sessionId) && isAdmin() && resource.data.ownerUid == request.auth.uid;
     }
 
     match /pingTargets/{targetId} {

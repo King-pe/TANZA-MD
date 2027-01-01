@@ -1,10 +1,14 @@
 const mongoose = require('mongoose');
 const config = require('../config');
+const fs = require('fs');
+const path = require('path');
 const { Setting, User, Session, PaymentOrder, UploadedImage, UploadedZip, BotSession } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
 let mongoConnected = false;
+
+const SESSIONS_INDEX_FILE = path.resolve(process.cwd(), 'auth_sessions_multi', '_sessions_index.json');
 
 // In-memory store ensures instant boot and full functionality without external MongoDB
 const memorySettings = new Map();
@@ -17,6 +21,47 @@ const memoryGroupGuards = new Map();
 const memoryPingTargets = [];
 const memoryPingHistory = [];
 const memoryAiHistory = [];
+
+function loadBotSessionsIndexFromDisk() {
+  try {
+    if (!fs.existsSync(SESSIONS_INDEX_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_INDEX_FILE, 'utf8'));
+    if (Array.isArray(raw)) {
+      for (const row of raw) {
+        if (row && typeof row.sessionId === 'string' && /^[a-zA-Z0-9_-]{8,48}$/.test(row.sessionId)) {
+          memoryBotSessions.set(row.sessionId, {
+            ...row,
+            connected: false,
+            status: row.status === 'logged_out' ? 'logged_out' : 'offline',
+          });
+        }
+      }
+    }
+  } catch {}
+}
+
+function saveBotSessionsIndexToDisk() {
+  try {
+    fs.mkdirSync(path.dirname(SESSIONS_INDEX_FILE), { recursive: true });
+    const list = Array.from(memoryBotSessions.values()).map((r) => ({
+      sessionId: r.sessionId,
+      phone: r.phone || '',
+      name: r.name || '',
+      method: r.method || 'pair',
+      status: r.status || 'offline',
+      connected: Boolean(r.connected),
+      isRegistered: Boolean(r.isRegistered),
+      connectedAt: r.connectedAt || null,
+      lastSeenAt: r.lastSeenAt || null,
+      createdAt: r.createdAt || null,
+    }));
+    const tmpPath = `${SESSIONS_INDEX_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(list, null, 2), 'utf8');
+    fs.renameSync(tmpPath, SESSIONS_INDEX_FILE);
+  } catch {}
+}
+
+loadBotSessionsIndexFromDisk();
 
 const DEFAULT_BANNED_WORDS = [
   'porn',
@@ -37,8 +82,13 @@ function createDefaultGlobalSetting() {
     id: 'global',
     react: false,
     statusview: true,
+    statusreact: true,
+    statusreactemoji: 'auto',
     statuscomment: false,
     statusreply: 'Tanza-MD: Status nzuri sana!',
+    antiBanEnabled: true,
+    antiBanMode: 'normal',
+    autoTyping: true,
     prefix: config.prefix || '.',
     mode: config.defaultMode || 'private',
     ownerNumber: config.ownerNumber || '',
@@ -715,6 +765,7 @@ async function upsertBotSession(sessionId, patch = {}) {
     lastSeenAt: patch.lastSeenAt || new Date(),
   });
   memoryBotSessions.set(safeId, updated);
+  saveBotSessionsIndexToDisk();
   if (isMongoReady()) {
     try {
       await BotSession.findOneAndUpdate(
@@ -765,6 +816,7 @@ async function deleteBotSession(sessionId) {
   const safeId = String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId) return false;
   memoryBotSessions.delete(safeId);
+  saveBotSessionsIndexToDisk();
   if (isMongoReady()) {
     try {
       await BotSession.deleteOne({ sessionId: safeId });

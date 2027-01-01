@@ -254,8 +254,13 @@ async function saveBotSettings(settings = {}) {
     menuImage: truncateStr(settings.menuImage || '/assets/kazamoyo/image_3181a184.png', 300),
     react: Boolean(settings.react),
     statusview: Boolean(settings.statusview),
+    statusreact: settings.statusreact !== false,
+    statusreactemoji: truncateStr(settings.statusreactemoji || 'auto', 12) || 'auto',
     statuscomment: Boolean(settings.statuscomment),
     statusreply: truncateStr(settings.statusreply || '', 200),
+    antiBanEnabled: settings.antiBanEnabled !== false,
+    antiBanMode: ['off', 'normal', 'strict'].includes(settings.antiBanMode) ? settings.antiBanMode : 'normal',
+    autoTyping: settings.autoTyping !== false,
     autoAiPrivate: Boolean(settings.autoAiPrivate),
     autoAiGroup: Boolean(settings.autoAiGroup),
     antiKickEnabled: Boolean(settings.antiKickEnabled),
@@ -317,6 +322,44 @@ async function saveDeviceStatus(status = {}) {
     }
     if (exists) {
       const { ownerUid, ...updateFields } = payload;
+      await setDoc(ref, updateFields, { merge: true });
+    } else {
+      await setDoc(ref, payload);
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+async function saveBotSession(session = {}) {
+  const uid = requireAdminUid();
+  const sessionId = toSafeId(session?.sessionId || '');
+  if (!sessionId || sessionId.length < 4) return false;
+  const path = `botSessions/${sessionId}`;
+  const ref = doc(db, 'botSessions', sessionId);
+  const payload = {
+    sessionId: sessionId.slice(0, 64),
+    phone: digitsOnly(session?.phone || ''),
+    name: truncateStr(session?.name || 'Tanza-MD', 80),
+    method: session?.method === 'qr' ? 'qr' : 'pair',
+    status: truncateStr(session?.status || 'offline', 40) || 'offline',
+    connected: Boolean(session?.connected),
+    isRegistered: session?.isRegistered !== false,
+    lastSeenAt: truncateStr(session?.lastSeenAt || new Date().toISOString(), 64),
+    ownerUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    let exists = false;
+    try {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      const { ownerUid, sessionId: _sid, ...updateFields } = payload;
       await setDoc(ref, updateFields, { merge: true });
     } else {
       await setDoc(ref, payload);
@@ -553,6 +596,7 @@ async function loadAllFromFirestore() {
     passcodeHash: '',
     settings: null,
     deviceStatus: null,
+    botSessions: [],
     pingTargets: [],
     pingLogs: [],
     groupGuards: [],
@@ -590,6 +634,7 @@ async function loadAllFromFirestore() {
 
   // Scoped bounded list queries aligned with security rules
   const listTasks = [
+    ['botSessions', 'botSessions', 100],
     ['pingTargets', 'pingTargets', 50],
     ['pingLogs', 'pingLogs', 30],
     ['groupGuards', 'groupGuards', 30],
@@ -625,6 +670,9 @@ async function syncAllNow(snapshot) {
   }
   if (snapshot.deviceStatus) {
     await saveDeviceStatus(snapshot.deviceStatus);
+  }
+  for (const bs of (snapshot.botSessions || []).slice(0, 50)) {
+    await saveBotSession(bs);
   }
   for (const target of (snapshot.pingTargets || []).slice(0, 20)) {
     await savePingTarget(target);
@@ -667,6 +715,7 @@ window.TanzaFirebase = {
   savePasscodeHash,
   saveBotSettings,
   saveDeviceStatus,
+  saveBotSession,
   savePingTarget,
   deletePingTarget,
   savePingLog,

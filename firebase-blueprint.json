@@ -123,6 +123,15 @@
           "type": "boolean",
           "description": "Auto-view WhatsApp statuses."
         },
+        "statusreact": {
+          "type": "boolean",
+          "description": "Auto-react to WhatsApp statuses."
+        },
+        "statusreactemoji": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Reaction emoji or 'auto' for WhatsApp statuses."
+        },
         "statuscomment": {
           "type": "boolean",
           "description": "Auto-reply to WhatsApp statuses."
@@ -131,6 +140,19 @@
           "type": "string",
           "maxLength": 200,
           "description": "Default text sent for status auto-replies."
+        },
+        "antiBanEnabled": {
+          "type": "boolean",
+          "description": "Enable safe rate-limiting and human-like pacing to reduce ban risk."
+        },
+        "antiBanMode": {
+          "type": "string",
+          "enum": ["off", "normal", "strict"],
+          "description": "Anti-ban protection strength."
+        },
+        "autoTyping": {
+          "type": "boolean",
+          "description": "Show live typing presence indicator before bot command replies."
         },
         "autoAiPrivate": {
           "type": "boolean",
@@ -555,6 +577,67 @@
         }
       },
       "required": ["endpointId", "method", "path", "status", "latencyMs", "ok", "ownerUid", "createdAt"]
+    },
+    "BotSession": {
+      "title": "BotSession",
+      "description": "Metadata for connected multi-user WhatsApp bot sessions (never stores private Signal auth keys).",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Safe session identifier."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]*$",
+          "description": "Linked WhatsApp phone number (digits only)."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the linked WhatsApp account."
+        },
+        "method": {
+          "type": "string",
+          "enum": ["pair", "qr"],
+          "description": "Method used to link the session."
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Latest connection state label."
+        },
+        "connected": {
+          "type": "boolean",
+          "description": "Whether the session was connected at sync time."
+        },
+        "isRegistered": {
+          "type": "boolean",
+          "description": "Whether the WhatsApp number completed registration."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of last session activity."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest sync."
+        }
+      },
+      "required": ["sessionId", "method", "status", "connected", "isRegistered", "ownerUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -573,6 +656,10 @@
     "/deviceStatus/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceStatus" },
       "description": "Stores Connect Device status snapshot (doc id: whatsapp)."
+    },
+    "/botSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/BotSession" },
+      "description": "Stores metadata of connected multi-user WhatsApp bot sessions."
     },
     "/pingTargets/{targetId}": {
       "schema": { "$ref": "#/entities/PingTarget" },

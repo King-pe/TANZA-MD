@@ -52,9 +52,19 @@ const {
 const {
   resolveAndDownloadMp3,
   resolveAndDownloadMp4,
+  resolveFacebookVideo,
+  resolveInstagramVideo,
+  resolveTwitterVideo,
+  resolveSocialVideo,
   extractTiktokVideoUrl,
 } = require('./lib/downloaders');
+const {
+  paceOutgoingMessage,
+  getAntiBanStatus,
+  resetAntiBanCounters,
+} = require('./lib/antiban');
 const { getFootballScores } = require('./lib/football');
+const { getWeatherReport, getNewsReport } = require('./lib/info');
 const {
   getBareNumber,
   toJid,
@@ -159,19 +169,19 @@ const MENU_CATEGORIES = [
     key: 'general',
     icon: '🌐',
     label: 'GENERAL',
-    commands: ['botstatus', 'coins', 'getcoin', 'help', 'livescore', 'menu', 'mpira', 'ping', 'private', 'public', 'qrcode', 'tourl', 'translate', 'walink', 'zipurl'],
+    commands: ['botstatus', 'coins', 'getcoin', 'habari', 'halihewa', 'help', 'livescore', 'menu', 'mpira', 'news', 'ping', 'private', 'public', 'qrcode', 'tourl', 'translate', 'walink', 'weather', 'zipurl'],
   },
   {
     key: 'ai',
     icon: '🤖',
     label: 'AI & CHAT',
-    commands: ['ai', 'aigroup', 'aipm', 'apikey', 'code', 'image', 'pair', 'paired', 'powerful', 'shield', 'shieldlog', 'tanza', 'transcribe', 'unpair', 'video', 'voice', 'voicereply'],
+    commands: ['ai', 'aigroup', 'aipm', 'apikey', 'code', 'image', 'pair', 'paired', 'powerful', 'shield', 'shieldlog', 'soma', 'stt', 'tanza', 'totext', 'transcribe', 'unpair', 'video', 'voice', 'voicereply', 'vtt'],
   },
   {
     key: 'media',
     icon: '📥',
     label: 'DOWNLOADERS & MEDIA',
-    commands: ['mp3', 'mp4', 'play', 'song', 'tiktok', 'tt', 'yt', 'ytmp3', 'ytmp4'],
+    commands: ['fb', 'fbdl', 'ig', 'igdl', 'mp3', 'mp4', 'play', 'social', 'song', 'tiktok', 'tt', 'twitter', 'x', 'yt', 'ytmp3', 'ytmp4'],
   },
   {
     key: 'group',
@@ -183,13 +193,13 @@ const MENU_CATEGORIES = [
     key: 'protection',
     icon: '🛡️',
     label: 'PROTECTION',
-    commands: ['antiguard', 'apologies', 'approve', 'autorejoin', 'ban', 'bangroup', 'banned', 'bannedgroups', 'lockdown', 'unban', 'unbangroup'],
+    commands: ['antiban', 'antiguard', 'apologies', 'approve', 'autorejoin', 'ban', 'bangroup', 'banned', 'bannedgroups', 'lockdown', 'unban', 'unbangroup'],
   },
   {
     key: 'settings',
     icon: '⚙️',
     label: 'SETTINGS',
-    commands: ['autochannelreact', 'autojoin', 'join', 'react', 'setowner', 'setreactchannel', 'setstatusreply', 'statuscomment', 'statusview'],
+    commands: ['autochannelreact', 'autojoin', 'autotyping', 'join', 'react', 'setowner', 'setreactchannel', 'setstatusreply', 'statuscomment', 'statusreact', 'statusview'],
   },
 ];
 
@@ -356,7 +366,31 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
 
   const targetFallbackJid = m.key.fromMe && from.endsWith('@lid') ? getBotJid(sock) : '';
 
+  const autoTypingOn = globalSettings.autoTyping !== false;
+  const triggerTyping = async (state = 'composing') => {
+    if (!autoTypingOn || !from || from === 'status@broadcast') return;
+    if (typeof sock?.sendPresenceUpdate !== 'function') return;
+    try {
+      await sock.sendPresenceUpdate(state, from);
+    } catch {}
+  };
+
+  // Emit real WhatsApp "typing..." indicator immediately when a command starts
+  if (autoTypingOn) {
+    triggerTyping('composing').catch(() => {});
+  }
+
   const reply = async (text) => {
+    const pacing = await paceOutgoingMessage(sock, globalSettings, from, text, {
+      isOwnerSelf: Boolean(m.key.fromMe),
+      skipRepeatCheck: command === 'menu' || command === 'ping',
+      skipPresence: !autoTypingOn,
+    });
+    if (!pacing.allowed) return;
+    if (autoTypingOn && command !== 'ping') {
+      await triggerTyping('composing');
+      await new Promise((r) => setTimeout(r, 700));
+    }
     try {
       await sock.sendMessage(from, { text }, { quoted: m });
     } catch (err) {
@@ -371,12 +405,16 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
           throw err2;
         }
       }
+    } finally {
+      if (autoTypingOn) {
+        triggerTyping('paused').catch(() => {});
+      }
     }
   };
 
   // Commands allowed for paired AI users even when bot is in Private Mode
-  const pairedAllowedCommands = ['menu', 'help', 'ping', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'ai', 'tanza', 'powerful', 'voice', 'translate', 'code', 'image'];
-  const coinAlwaysAllowed = ['menu', 'help', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup'];
+  const pairedAllowedCommands = ['menu', 'help', 'ping', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'ai', 'tanza', 'powerful', 'voice', 'transcribe', 'vtt', 'stt', 'totext', 'soma', 'translate', 'code', 'image', 'weather', 'halihewa', 'hewa', 'news', 'habari', 'mpira', 'livescore'];
+  const coinAlwaysAllowed = ['menu', 'help', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'weather', 'halihewa', 'hewa', 'news', 'habari'];
 
   // Enforce Public / Private Mode (.menu, .help, .coins, .getcoin always work; paired users can use Tanza-AI commands)
   if (globalSettings.mode === 'private' && !senderIsOwner) {
@@ -810,23 +848,65 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
     }
 
-    case 'transcribe': {
+    case 'transcribe':
+    case 'vtt':
+    case 'stt':
+    case 'totext':
+    case 'soma': {
       if (!downloadMediaBuffer) return reply('Mfumo wa kupakua voice note hauko tayari.');
-      const quotedMsg = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-      const targetAudio = quotedMsg?.audioMessage || m.message?.audioMessage;
+      const unwrapInner = (rawMsg) => {
+        let cur = rawMsg;
+        for (let i = 0; i < 6 && cur; i++) {
+          if (cur.ephemeralMessage?.message) cur = cur.ephemeralMessage.message;
+          else if (cur.viewOnceMessage?.message) cur = cur.viewOnceMessage.message;
+          else if (cur.viewOnceMessageV2?.message) cur = cur.viewOnceMessageV2.message;
+          else if (cur.viewOnceMessageV2Extension?.message) cur = cur.viewOnceMessageV2Extension.message;
+          else if (cur.documentWithCaptionMessage?.message) cur = cur.documentWithCaptionMessage.message;
+          else break;
+        }
+        return cur || {};
+      };
+      const unwrappedMsg = unwrapInner(m.message);
+      const contextInfo =
+        unwrappedMsg.extendedTextMessage?.contextInfo ||
+        unwrappedMsg.imageMessage?.contextInfo ||
+        unwrappedMsg.videoMessage?.contextInfo ||
+        unwrappedMsg.audioMessage?.contextInfo ||
+        null;
+      const quotedMsg = unwrapInner(contextInfo?.quotedMessage);
+      const targetAudio =
+        quotedMsg.audioMessage ||
+        unwrappedMsg.audioMessage ||
+        (quotedMsg.documentMessage && String(quotedMsg.documentMessage.mimetype || '').startsWith('audio/')
+          ? quotedMsg.documentMessage
+          : null);
       if (!targetAudio) {
-        return reply(`Reply kwenye voice note au audio kisha andika *${prefix}transcribe*.`);
+        return reply(`Reply kwenye *voice note* (hata ndani ya group) kisha andika *${prefix}vtt* au *${prefix}transcribe*.`);
       }
       if (!(await requireAiCoin(2))) return;
-      await reply('🎧 Inasikiliza na kuandika voice yako...');
+      const reqLang = ['sw', 'en', 'auto', 'fr', 'ar'].includes(String(args[0] || '').toLowerCase())
+        ? String(args[0]).toLowerCase()
+        : 'sw';
+      await reply('🎧 Inasikiliza na kubadilisha voice kuwa maandishi...');
       try {
-        const audioBuf = await downloadMediaBuffer(targetAudio, 'audio');
-        const mimeType = targetAudio.mimetype?.split(';')[0] || 'audio/ogg';
-        const res = await transcribeAudio(audioBuf.toString('base64'), mimeType, 'sw');
+        const dlType = targetAudio === quotedMsg.documentMessage ? 'document' : 'audio';
+        const audioBuf = await downloadMediaBuffer(targetAudio, dlType);
+        const rawMime = String(targetAudio.mimetype || 'audio/ogg').split(';')[0].trim() || 'audio/ogg';
+        const res = await transcribeAudio(audioBuf.toString('base64'), rawMime, reqLang);
         if (!res.ok) return reply(`Hitilafu ya kusoma voice: ${res.error}`);
         const remaining = await spendAiCoin(2);
-        const text = res.data?.text || 'Hakuna maneno yaliyosikika.';
-        await reply(`📝 *Maandishi ya Voice:*\n${text}` + (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : ''));
+        const text = String(
+          res.data?.text ||
+            res.data?.transcription ||
+            res.data?.transcript ||
+            ''
+        ).trim() || 'Hakuna maneno yaliyosikika vizuri.';
+        const durSec = Number(targetAudio.seconds || 0);
+        const durLabel = durSec > 0 ? ` (${durSec}s)` : '';
+        await reply(
+          `📝 *Voice to Text${durLabel}:*\n\n${text}` +
+            (remaining !== null ? `\n\n_Coins zilizobaki: ${remaining}_` : '')
+        );
       } catch (err) {
         await reply(`Imeshindwa kusoma voice note: ${err.message}`);
       }
@@ -1047,14 +1127,144 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
 
     case 'statusview':
+    case 'autostatusview':
       if (!(await requireOwner())) return;
       if (args[0] === 'on' || args[0] === 'off') {
         await updateSetting('global', { statusview: args[0] === 'on' });
-        await reply(`Status Auto-View ${args[0] === 'on' ? 'imewashwa' : 'imezimwa'}.`);
+        await reply(`👁️ Status Auto-View ${args[0] === 'on' ? 'imewashwa' : 'imezimwa'}.`);
       } else {
-        await reply(`Tumia: ${prefix}statusview on|off`);
+        await reply(`Hali ya Status Auto-View: *${globalSettings.statusview ? 'ON' : 'OFF'}*\nTumia: *${prefix}statusview on|off*`);
       }
       break;
+
+    case 'statusreact':
+    case 'autostatusreact': {
+      if (!(await requireOwner())) return;
+      const val = String(args[0] || '').trim();
+      if (!val || val.toLowerCase() === 'status') {
+        return reply(
+          `❤️ *Status Auto-React*\n` +
+          `Hali: *${globalSettings.statusreact !== false ? 'ON ✅' : 'OFF'}*\n` +
+          `Emoji: *${globalSettings.statusreactemoji || 'auto'}*\n\n` +
+          `Tumia:\n` +
+          `• *${prefix}statusreact on*\n` +
+          `• *${prefix}statusreact off*\n` +
+          `• *${prefix}statusreact auto* (emoji mchanganyiko)\n` +
+          `• *${prefix}statusreact 🔥* (emoji maalum)`
+        );
+      }
+      if (val.toLowerCase() === 'on' || val.toLowerCase() === 'off') {
+        await updateSetting('global', { statusreact: val.toLowerCase() === 'on', ...(val.toLowerCase() === 'on' ? { statusview: true } : {}) });
+        return reply(`❤️ Status Auto-React *${val.toLowerCase() === 'on' ? 'IMEWASHWA (pamoja na Auto-View)' : 'IMEZIMWA'}*.`);
+      }
+      if (val.toLowerCase() === 'auto') {
+        await updateSetting('global', { statusreact: true, statusreactemoji: 'auto', statusview: true });
+        return reply('❤️ Status Auto-React imewekwa *AUTO* (inatumia emoji mchanganyiko).');
+      }
+      const cleanEmoji = val.slice(0, 8);
+      await updateSetting('global', { statusreact: true, statusreactemoji: cleanEmoji, statusview: true });
+      return reply(`❤️ Status Auto-React imewekwa kutumia emoji *${cleanEmoji}*.`);
+    }
+
+    case 'antiban': {
+      if (!(await requireOwner())) return;
+      const sub = String(args[0] || 'status').trim().toLowerCase();
+      if (sub === 'on' || sub === 'normal') {
+        await updateSetting('global', { antiBanEnabled: true, antiBanMode: 'normal' });
+        const st = getAntiBanStatus(sock, { antiBanEnabled: true, antiBanMode: 'normal' });
+        return reply(
+          `🛡️ *Anti-Ban Protection: IMEWASHWA (NORMAL)*\n` +
+          `• Kikomo: *${st.maxPerMinute} msgs/dakika*\n` +
+          `• Kasi ya ubinadamu: *450–1200ms*\n` +
+          `• Kuzuia spam ya ujumbe unaojirudia: *ON*\n` +
+          `• Hatari ya sasa: *${st.riskLevel}*`
+        );
+      }
+      if (sub === 'strict' || sub === 'strong' || sub === 'max') {
+        await updateSetting('global', { antiBanEnabled: true, antiBanMode: 'strict' });
+        return reply(
+          `🛡️ *Anti-Ban Protection: STRICT (Nguvu Zaidi)*\n` +
+          `• Kikomo: *10 msgs/dakika*\n` +
+          `• Kasi ya ubinadamu: *1.2–2.8 sekunde*\n` +
+          `• Bora kwa namba mpya au zilizo karibu na kikomo.`
+        );
+      }
+      if (sub === 'off') {
+        await updateSetting('global', { antiBanEnabled: false, antiBanMode: 'off' });
+        return reply('⚠️ Anti-Ban pacing imezimwa. Tumia *' + prefix + 'antiban on* kuirudisha.');
+      }
+      if (sub === 'reset') {
+        resetAntiBanCounters(sock);
+        return reply('✅ Takwimu na cooldown za Anti-Ban zimefanywa upya.');
+      }
+      const st = getAntiBanStatus(sock, globalSettings);
+      return reply(
+        `🛡️ *Hali ya Ulinzi (Anti-Ban)*\n` +
+        `• Hali: *${st.enabled ? `ON (${st.mode.toUpperCase()})` : 'OFF'}*\n` +
+        `• Kiwango cha hatari: *${st.riskLevel}*\n` +
+        `• Ujumbe dakika hii: *${st.messagesLastMinute}${st.maxPerMinute ? ` / ${st.maxPerMinute}` : ''}*\n` +
+        `• Zilizopunguzwa kasi: *${st.throttledCount}*\n` +
+        `• Maonyo ya mtandao: *${st.warningsCount}*\n` +
+        (st.cooldownRemainingSec > 0 ? `• Cooldown: *${st.cooldownRemainingSec}s*\n` : '') +
+        `\nAmri:\n` +
+        `• *${prefix}antiban on* (ulinzi wa kawaida)\n` +
+        `• *${prefix}antiban strict* (ulinzi mkali zaidi)\n` +
+        `• *${prefix}antiban off*\n` +
+        `• *${prefix}antiban reset*\n\n` +
+        `_Kumbuka: Hakuna bot inayotoa kinga ya 100%, lakini ulinzi huu unapunguza sana hatari ya kufungiwa._`
+      );
+    }
+
+    case 'autotyping':
+    case 'typing': {
+      if (!(await requireOwner())) return;
+      const sub = String(args[0] || 'status').trim().toLowerCase();
+      if (sub === 'on' || sub === 'off') {
+        const enable = sub === 'on';
+        await updateSetting('global', { autoTyping: enable });
+        if (enable && typeof sock?.sendPresenceUpdate === 'function') {
+          try { await sock.sendPresenceUpdate('composing', from); } catch {}
+        }
+        return reply(
+          enable
+            ? '⌨️ *Auto-Typing: IMEWASHWA ✅*\nBot sasa itaonyesha *"typing..."* kabla ya kujibu kila amri.'
+            : '⌨️ *Auto-Typing: IMEZIMWA.*'
+        );
+      }
+      return reply(
+        `⌨️ *Auto-Typing Status:* *${globalSettings.autoTyping !== false ? 'ON ✅' : 'OFF'}*\n` +
+        `Tumia:\n• *${prefix}autotyping on*\n• *${prefix}autotyping off*`
+      );
+    }
+
+    case 'weather':
+    case 'halihewa':
+    case 'hewa':
+    case 'clima':
+    case 'forecast': {
+      const place = args.join(' ').trim() || 'Dar es Salaam';
+      try {
+        const res = await getWeatherReport(place);
+        if (!res.ok) return reply(`⚠️ ${res.error}`);
+        await reply(res.text);
+      } catch (err) {
+        await reply(`Imeshindwa kupata hali ya hewa: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'news':
+    case 'habari': {
+      const scope = args.join(' ').trim();
+      try {
+        const res = await getNewsReport(scope);
+        if (!res.ok) return reply(`⚠️ ${res.error}`);
+        await reply(res.text);
+      } catch (err) {
+        await reply(`Imeshindwa kupata habari: ${err.message}`);
+      }
+      break;
+    }
 
     case 'statuscomment':
       if (!(await requireOwner())) return;
@@ -1225,6 +1435,149 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
         return reply(`Hakuna groups zilizoongezwa bado.\nTumia *${prefix}addgroup <group_jid>* kuruhusu group kujibiwa.`);
       }
       await reply(`📋 *Groups Zilizoruhusiwa (${list.length})*\n` + list.map((g, i) => `${i + 1}. \`${g}\``).join('\n'));
+      break;
+    }
+
+    case 'fb':
+    case 'fbdl':
+    case 'facebook':
+    case 'fbreel': {
+      const fbUrl = String(args[0] || '').trim();
+      if (!fbUrl || !/^https?:\/\//i.test(fbUrl)) {
+        return reply(`Tumia: *${prefix}fb https://www.facebook.com/reel/...* au link ya video ya Facebook.`);
+      }
+      await reply('📥 Inapakua video ya Facebook / Reel...');
+      try {
+        const result = await resolveFacebookVideo(fbUrl);
+        if (result?.buffer) {
+          await sock.sendMessage(
+            from,
+            {
+              video: result.buffer,
+              mimetype: 'video/mp4',
+              caption: `📘 *${result.title || 'Facebook Video'}*`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.videoUrl) {
+          await sock.sendMessage(
+            from,
+            {
+              video: { url: result.videoUrl },
+              mimetype: 'video/mp4',
+              caption: `📘 *${result.title || 'Facebook Video'}*`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply('Samahani, imeshindwa kupakua video hiyo ya Facebook. Hakikisha link ni *public* na sahihi.');
+      } catch (err) {
+        await reply(`Hitilafu ya Facebook downloader: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'ig':
+    case 'igdl':
+    case 'instagram':
+    case 'insta': {
+      const igUrl = String(args[0] || '').trim();
+      if (!igUrl || !/^https?:\/\//i.test(igUrl)) {
+        return reply(`Tumia: *${prefix}ig https://www.instagram.com/reel/...*`);
+      }
+      await reply('📥 Inapakua video ya Instagram...');
+      try {
+        const result = await resolveInstagramVideo(igUrl);
+        if (result?.buffer) {
+          await sock.sendMessage(
+            from,
+            { video: result.buffer, mimetype: 'video/mp4', caption: `📸 *${result.title || 'Instagram Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.videoUrl) {
+          await sock.sendMessage(
+            from,
+            { video: { url: result.videoUrl }, mimetype: 'video/mp4', caption: `📸 *${result.title || 'Instagram Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply('Imeshindwa kupakua video ya Instagram. Hakikisha post/reel ni *public*.');
+      } catch (err) {
+        await reply(`Hitilafu ya Instagram: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'twitter':
+    case 'twitterdl':
+    case 'tw':
+    case 'x': {
+      const twUrl = String(args[0] || '').trim();
+      if (!twUrl || !/^https?:\/\//i.test(twUrl)) {
+        return reply(`Tumia: *${prefix}twitter https://x.com/user/status/...*`);
+      }
+      await reply('📥 Inapakua video ya X / Twitter...');
+      try {
+        const result = await resolveTwitterVideo(twUrl);
+        if (result?.buffer) {
+          await sock.sendMessage(
+            from,
+            { video: result.buffer, mimetype: 'video/mp4', caption: `🐦 *${result.title || 'X Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.videoUrl) {
+          await sock.sendMessage(
+            from,
+            { video: { url: result.videoUrl }, mimetype: 'video/mp4', caption: `🐦 *${result.title || 'X Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply('Imeshindwa kupata video kwenye post hiyo ya X/Twitter.');
+      } catch (err) {
+        await reply(`Hitilafu ya Twitter/X: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'social':
+    case 'socialdl':
+    case 'dl': {
+      const socialUrl = String(args[0] || '').trim();
+      if (!socialUrl || !/^https?:\/\//i.test(socialUrl)) {
+        return reply(`Tumia: *${prefix}social <link>* (Facebook, Instagram, TikTok, X/Twitter, YouTube)`);
+      }
+      await reply('📥 Inapakua video kutoka link yako...');
+      try {
+        const result = await resolveSocialVideo(socialUrl);
+        if (result?.buffer) {
+          await sock.sendMessage(
+            from,
+            { video: result.buffer, mimetype: 'video/mp4', caption: `🎬 *${result.title || 'Social Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.videoUrl) {
+          await sock.sendMessage(
+            from,
+            { video: { url: result.videoUrl }, mimetype: 'video/mp4', caption: `🎬 *${result.title || 'Social Video'}*` },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply('Imeshindwa kupakua video. Hakikisha link ni public kutoka Facebook, Instagram, TikTok, X au YouTube.');
+      } catch (err) {
+        await reply(`Hitilafu ya downloader: ${err.message}`);
+      }
       break;
     }
 
