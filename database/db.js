@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('../config');
-const { Setting, User, Session, PaymentOrder, UploadedImage, BotSession } = require('./schema');
+const { Setting, User, Session, PaymentOrder, UploadedImage, UploadedZip, BotSession } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
@@ -11,6 +11,7 @@ const memorySettings = new Map();
 const memoryUsers = new Map();
 const memoryPaymentOrders = new Map();
 const memoryUploadedImages = new Map();
+const memoryUploadedZips = new Map();
 const memoryBotSessions = new Map();
 const memoryGroupGuards = new Map();
 const memoryPingTargets = [];
@@ -63,6 +64,7 @@ function createDefaultGlobalSetting() {
     welcomeEnabled: true,
     welcomeText: '',
     bannedGroups: [],
+    allowedGroups: [],
   };
 }
 
@@ -414,6 +416,83 @@ async function unbanGroup(groupJid) {
   return { ok: true, groupJid: clean, removed: next.length !== list.length, total: next.length };
 }
 
+async function listAllowedGroups() {
+  const settings = await getSetting('global');
+  return Array.isArray(settings.allowedGroups) ? settings.allowedGroups : [];
+}
+
+async function isGroupAllowed(groupJid) {
+  if (!groupJid) return false;
+  const list = await listAllowedGroups();
+  return list.includes(String(groupJid).trim());
+}
+
+async function addAllowedGroup(groupJid) {
+  const clean = String(groupJid || '').trim();
+  if (!clean.endsWith('@g.us')) {
+    return { ok: false, error: 'JID ya group si sahihi (lazima iishie na @g.us).' };
+  }
+  const list = await listAllowedGroups();
+  if (!list.includes(clean)) {
+    list.push(clean);
+    await updateSetting('global', { allowedGroups: list });
+  }
+  return { ok: true, groupJid: clean, total: list.length };
+}
+
+async function removeAllowedGroup(groupJid) {
+  const clean = String(groupJid || '').trim();
+  const list = await listAllowedGroups();
+  const next = list.filter((g) => g !== clean);
+  if (next.length !== list.length) {
+    await updateSetting('global', { allowedGroups: next });
+  }
+  return { ok: true, groupJid: clean, removed: next.length !== list.length, total: next.length };
+}
+
+function maskApiKey(rawKey) {
+  const clean = String(rawKey || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}***`;
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+async function setUserTanzaApiKey(jid, rawKey) {
+  const cleanKey = String(rawKey || '').trim();
+  if (!cleanKey || cleanKey.length < 12 || cleanKey.length > 256 || /\s/.test(cleanKey)) {
+    return { ok: false, error: 'API key si sahihi (angalau herufi 12 bila nafasi).' };
+  }
+  await updateUser(jid, { tanzaApiKey: cleanKey });
+  return { ok: true, masked: maskApiKey(cleanKey) };
+}
+
+async function getUserTanzaApiKey(jid) {
+  if (!jid) return '';
+  const user = await getUser(jid);
+  return String(user?.tanzaApiKey || '').trim();
+}
+
+async function clearUserTanzaApiKey(jid) {
+  if (!jid) return { ok: false };
+  await updateUser(jid, { tanzaApiKey: '' });
+  return { ok: true };
+}
+
+async function getEffectiveTanzaApiKey(senderJid, botUserJid = '') {
+  if (senderJid) {
+    const senderKey = await getUserTanzaApiKey(senderJid);
+    if (senderKey) return senderKey;
+  }
+  if (botUserJid) {
+    const cleanBotJid = `${String(botUserJid).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')}@s.whatsapp.net`;
+    if (cleanBotJid !== '@s.whatsapp.net') {
+      const botKey = await getUserTanzaApiKey(cleanBotJid);
+      if (botKey) return botKey;
+    }
+  }
+  return '';
+}
+
 async function getUserCoins(jid) {
   const user = await getUser(jid);
   const val = Number(user.coins);
@@ -759,6 +838,72 @@ async function listUploadedImages(limit = 30) {
   return out.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit);
 }
 
+async function saveUploadedZip({ filename, originalName = '', mimeType = 'application/zip', dataBase64, sizeBytes = 0, uploadedBy = '' }) {
+  const safeName = String(filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeName || !safeName.toLowerCase().endsWith('.zip') || !dataBase64) return null;
+  const doc = {
+    filename: safeName,
+    originalName: String(originalName || safeName).slice(0, 120),
+    mimeType,
+    dataBase64,
+    sizeBytes,
+    uploadedBy,
+    createdAt: new Date(),
+  };
+  memoryUploadedZips.set(safeName, doc);
+  if (memoryUploadedZips.size > 40) {
+    const oldest = memoryUploadedZips.keys().next().value;
+    memoryUploadedZips.delete(oldest);
+  }
+  if (isMongoReady()) {
+    try {
+      await UploadedZip.findOneAndUpdate({ filename: safeName }, doc, { upsert: true, new: true });
+    } catch (err) {
+      console.warn('UploadedZip save fallback to memory:', err.message);
+    }
+  }
+  return doc;
+}
+
+async function getUploadedZip(filename) {
+  const safeName = String(filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeName) return null;
+  if (memoryUploadedZips.has(safeName)) return memoryUploadedZips.get(safeName);
+  if (isMongoReady()) {
+    try {
+      const found = await UploadedZip.findOne({ filename: safeName }).lean();
+      if (found) {
+        memoryUploadedZips.set(safeName, found);
+        return found;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function listUploadedZips(limit = 30) {
+  if (isMongoReady()) {
+    try {
+      return await UploadedZip.find({}, { dataBase64: 0 })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .lean();
+    } catch {}
+  }
+  const out = [];
+  for (const item of memoryUploadedZips.values()) {
+    out.push({
+      filename: item.filename,
+      originalName: item.originalName,
+      mimeType: item.mimeType,
+      sizeBytes: item.sizeBytes,
+      uploadedBy: item.uploadedBy,
+      createdAt: item.createdAt,
+    });
+  }
+  return out.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit);
+}
+
 module.exports = {
   connectDB,
   isMongoReady,
@@ -782,6 +927,9 @@ module.exports = {
   saveUploadedImage,
   getUploadedImage,
   listUploadedImages,
+  saveUploadedZip,
+  getUploadedZip,
+  listUploadedZips,
   listBannedUsers,
   getGroupGuard,
   updateGroupGuard,
@@ -796,6 +944,15 @@ module.exports = {
   isGroupBanned,
   banGroup,
   unbanGroup,
+  listAllowedGroups,
+  isGroupAllowed,
+  addAllowedGroup,
+  removeAllowedGroup,
+  maskApiKey,
+  setUserTanzaApiKey,
+  getUserTanzaApiKey,
+  clearUserTanzaApiKey,
+  getEffectiveTanzaApiKey,
   getPingTargets,
   addPingTarget,
   removePingTarget,

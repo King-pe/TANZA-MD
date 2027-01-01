@@ -22,6 +22,15 @@ const {
   isGroupBanned,
   banGroup,
   unbanGroup,
+  listAllowedGroups,
+  isGroupAllowed,
+  addAllowedGroup,
+  removeAllowedGroup,
+  maskApiKey,
+  setUserTanzaApiKey,
+  getUserTanzaApiKey,
+  clearUserTanzaApiKey,
+  getEffectiveTanzaApiKey,
   getUserCoins,
   deductUserCoin,
   createPaymentOrder,
@@ -29,6 +38,7 @@ const {
   markOrderCompletedAndCredit,
   markOrderFailed,
   saveUploadedImage,
+  saveUploadedZip,
 } = require('./database/db');
 const {
   COIN_PACKAGES,
@@ -40,10 +50,11 @@ const {
   checkTransactionStatus,
 } = require('./lib/abliner');
 const {
-  searchDjMwangaFirstAudio,
-  buildGoogleSearchUrl,
+  resolveAndDownloadMp3,
+  resolveAndDownloadMp4,
   extractTiktokVideoUrl,
 } = require('./lib/downloaders');
+const { getFootballScores } = require('./lib/football');
 const {
   getBareNumber,
   toJid,
@@ -54,6 +65,7 @@ const {
   liftGroupLockdown,
 } = require('./lib/protection');
 const {
+  runWithTanzaApiKey,
   askTextAI,
   askPowerfulAI,
   textToVoice,
@@ -147,25 +159,25 @@ const MENU_CATEGORIES = [
     key: 'general',
     icon: '🌐',
     label: 'GENERAL',
-    commands: ['botstatus', 'coins', 'getcoin', 'help', 'menu', 'ping', 'private', 'public', 'qrcode', 'tourl', 'translate', 'walink'],
+    commands: ['botstatus', 'coins', 'getcoin', 'help', 'livescore', 'menu', 'mpira', 'ping', 'private', 'public', 'qrcode', 'tourl', 'translate', 'walink', 'zipurl'],
   },
   {
     key: 'ai',
     icon: '🤖',
     label: 'AI & CHAT',
-    commands: ['ai', 'aigroup', 'aipm', 'code', 'image', 'pair', 'paired', 'powerful', 'shield', 'shieldlog', 'tanza', 'transcribe', 'unpair', 'video', 'voice', 'voicereply'],
+    commands: ['ai', 'aigroup', 'aipm', 'apikey', 'code', 'image', 'pair', 'paired', 'powerful', 'shield', 'shieldlog', 'tanza', 'transcribe', 'unpair', 'video', 'voice', 'voicereply'],
   },
   {
     key: 'media',
     icon: '📥',
     label: 'DOWNLOADERS & MEDIA',
-    commands: ['play', 'song', 'tiktok', 'tt'],
+    commands: ['mp3', 'mp4', 'play', 'song', 'tiktok', 'tt', 'yt', 'ytmp3', 'ytmp4'],
   },
   {
     key: 'group',
     icon: '👥',
     label: 'GROUP',
-    commands: ['add', 'close', 'demote', 'groupdesc', 'groupinfo', 'groupjid', 'groupname', 'kick', 'link', 'open', 'promote', 'resetlink', 'tagall', 'welcome'],
+    commands: ['add', 'addgroup', 'allowedgroups', 'allowgroup', 'close', 'delgroup', 'demote', 'groupdesc', 'groupinfo', 'groupjid', 'groupname', 'kick', 'link', 'open', 'promote', 'resetlink', 'tagall', 'welcome'],
   },
   {
     key: 'protection',
@@ -299,6 +311,30 @@ function makeTanzaniaImageFilename(ext = 'png') {
   return `${slug}-${token}.${ext}`;
 }
 
+function makeSafeZipFilename(originalName = '') {
+  const base = path
+    .basename(String(originalName || 'file.zip'), path.extname(String(originalName || 'file.zip')))
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  const slug = base || TANZANIA_IMAGE_SLUGS[Math.floor(Math.random() * TANZANIA_IMAGE_SLUGS.length)];
+  const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  return `${slug}-${token}.zip`;
+}
+
+function isValidZipBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
+  // Standard ZIP signatures: PK\x03\x04 (local), PK\x05\x06 (empty), PK\x07\x08 (spanned)
+  return (
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    ((buf[2] === 0x03 && buf[3] === 0x04) ||
+      (buf[2] === 0x05 && buf[3] === 0x06) ||
+      (buf[2] === 0x07 && buf[3] === 0x08))
+  );
+}
+
 async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', extras = {}) {
   const downloadMediaBuffer = typeof extras.downloadMediaBuffer === 'function' ? extras.downloadMediaBuffer : null;
   const from = m.key.remoteJid;
@@ -308,8 +344,15 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
   const command = body.slice(prefix.length).trim().split(/\s+/).shift().toLowerCase();
 
   const globalSettings = await getSetting('global');
-  const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, sock, globalSettings);
-  const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
+  const participantAlt = m.key?.participantAlt || '';
+  const senderIsOwner =
+    Boolean(m.key.fromMe) ||
+    isOwner(sender, sock, globalSettings) ||
+    (participantAlt ? isOwner(participantAlt, sock, globalSettings) : false);
+  const groupIsAllowed = isGroup ? await isGroupAllowed(from) : false;
+  const senderIsPaired = senderIsOwner || groupIsAllowed || (await isPairedAiUser(sender));
+  const effectiveApiKey = await getEffectiveTanzaApiKey(sender, sock?.user?.id || '');
+  const hasPersonalKey = Boolean(effectiveApiKey);
 
   const targetFallbackJid = m.key.fromMe && from.endsWith('@lid') ? getBotJid(sock) : '';
 
@@ -361,7 +404,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
   }
 
   const requireAiCoin = async (cost = 1) => {
-    if (senderIsOwner) return true;
+    if (senderIsOwner || hasPersonalKey) return true;
     const needed = Math.max(1, Math.floor(Number(cost) || 1));
     const balance = await getUserCoins(sender);
     if (balance < needed) {
@@ -372,7 +415,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
   };
 
   const spendAiCoin = async (cost = 1) => {
-    if (senderIsOwner) return null;
+    if (senderIsOwner || hasPersonalKey) return null;
     const result = await deductUserCoin(sender, cost);
     return result.remaining;
   };
@@ -401,6 +444,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
     return true;
   };
 
+  return runWithTanzaApiKey(effectiveApiKey, async () => {
   switch (command) {
     case 'menu':
     case 'help': {
@@ -1029,72 +1073,158 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       await reply('Ujumbe wa status reply umehifadhiwa.');
       break;
 
-    // --- Media Downloaders ---
+    // --- Media Downloaders (Actual MP3 Audio & MP4 Video) ---
     case 'play':
-    case 'song': {
-      if (!args.length) return reply(`Tumia: ${prefix}play jina la wimbo`);
+    case 'song':
+    case 'mp3':
+    case 'ytmp3': {
+      if (!args.length) return reply(`Tumia: ${prefix}play jina la wimbo au link ya YouTube`);
       const query = args.join(' ');
-      await reply(`🎵 Inatafuta *${query}* kwenye DJ Mwanga...`);
+      await reply(`🎵 Inapakua audio MP3 ya *${query}*...`);
       try {
-        // 1. Search DJ Mwanga first and send ONLY the single best audio result
-        const dj = await searchDjMwangaFirstAudio(query);
-        if (dj?.buffer) {
+        const result = await resolveAndDownloadMp3(query);
+        if (result?.buffer) {
           await sock.sendMessage(
             from,
-            { audio: dj.buffer, mimetype: 'audio/mpeg', ptt: false, fileName: `${dj.title}.mp3` },
+            {
+              audio: result.buffer,
+              mimetype: result.mimetype || 'audio/mpeg',
+              ptt: false,
+              fileName: `${result.title || 'tanza-audio'}.mp3`,
+            },
             { quoted: m }
           );
           break;
         }
-        if (dj?.mp3Url) {
-          try {
-            await sock.sendMessage(
-              from,
-              { audio: { url: dj.mp3Url }, mimetype: 'audio/mpeg', ptt: false, fileName: `${dj.title}.mp3` },
-              { quoted: m }
-            );
-            break;
-          } catch {
-            await reply(`🎵 *${dj.title}*\nDownload link: ${dj.mp3Url}`);
-            break;
-          }
-        }
-
-        // 2. Fallback to YouTube single audio search
-        const search = await yts(query);
-        const video = search.videos?.[0];
-        if (!video) {
-          await reply(`Wimbo haukupatikana moja kwa moja. Jaribu hapa:\n${buildGoogleSearchUrl(query)}`);
+        if (result?.mp3Url) {
+          await sock.sendMessage(
+            from,
+            {
+              audio: { url: result.mp3Url },
+              mimetype: 'audio/mpeg',
+              ptt: false,
+              fileName: `${result.title || 'tanza-audio'}.mp3`,
+            },
+            { quoted: m }
+          );
           break;
         }
-
-        try {
-          const stream = ytdl(video.url, { filter: 'audioonly', quality: 'lowestaudio' });
-          const chunks = [];
-          await new Promise((resolve, reject) => {
-            stream.on('data', (c) => chunks.push(c));
-            stream.on('end', resolve);
-            stream.on('error', reject);
-          });
-          const audioBuf = Buffer.concat(chunks);
-          if (audioBuf.length > 4096) {
-            await sock.sendMessage(
-              from,
-              { audio: audioBuf, mimetype: 'audio/mp4', ptt: false, fileName: `${video.title}.mp3` },
-              { quoted: m }
-            );
-            break;
-          }
-        } catch {}
-
-        await reply(
-          `🎵 *${video.title}* (${video.timestamp})\n` +
-          `Sikiliza: ${video.url}\n` +
-          `Tafuta MP3: ${buildGoogleSearchUrl(query)}`
-        );
+        await reply(`Samahani, imeshindwa kupakua faili ya MP3 kwa *${query}* sasa hivi. Jaribu wimbo mwingine au bandika link ya moja kwa moja ya .mp3.`);
       } catch (err) {
-        await reply(`Hitilafu: ${err.message}\nTafuta hapa: ${buildGoogleSearchUrl(query)}`);
+        await reply(`Imeshindwa kutuma audio MP3: ${err.message}`);
       }
+      break;
+    }
+
+    case 'mp4':
+    case 'ytmp4':
+    case 'yt': {
+      if (!args.length) return reply(`Tumia: ${prefix}mp4 jina la video au link ya YouTube/TikTok`);
+      const query = args.join(' ');
+      await reply(`🎬 Inapakua video MP4 ya *${query}*...`);
+      try {
+        const result = await resolveAndDownloadMp4(query);
+        if (result?.buffer) {
+          await sock.sendMessage(
+            from,
+            {
+              video: result.buffer,
+              mimetype: 'video/mp4',
+              caption: `🎬 *${result.title || query}*`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.videoUrl) {
+          await sock.sendMessage(
+            from,
+            {
+              video: { url: result.videoUrl },
+              mimetype: 'video/mp4',
+              caption: `🎬 *${result.title || query}*`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply(`Samahani, imeshindwa kupakua video MP4 kwa *${query}* sasa hivi. Jaribu link nyingine ya YouTube au TikTok.`);
+      } catch (err) {
+        await reply(`Imeshindwa kutuma video MP4: ${err.message}`);
+      }
+      break;
+    }
+
+    case 'apikey': {
+      if (isGroup) {
+        try { await sock.sendMessage(from, { delete: m.key }); } catch {}
+        return reply('🔒 Kwa usalama wako, tuma amri ya *' + prefix + 'apikey* kwenye *Private Chat (DM)* pekee ili watu wasione key yako.');
+      }
+      const sub = String(args[0] || '').trim();
+      const botSelfJid = getBotJid(sock);
+      if (!sub || sub.toLowerCase() === 'status') {
+        const currentKey = (await getUserTanzaApiKey(sender)) || (botSelfJid ? await getUserTanzaApiKey(botSelfJid) : '');
+        if (!currentKey) {
+          return reply(
+            `🔑 *Tanza-AI API Key*\nHali: Inatumia key ya server (bado hujaweka yako).\n\n` +
+            `Kuweka yako binafsi:\n*${prefix}apikey <api_key_yako>*\n` +
+            `Kuifuta:\n*${prefix}apikey clear*`
+          );
+        }
+        return reply(
+          `🔑 *Tanza-AI API Key*\nHali: Imewekwa ✅ (\`${maskApiKey(currentKey)}\`)\n\n` +
+          `Kuibadilisha:\n*${prefix}apikey <key_mpya>*\nKuifuta:\n*${prefix}apikey clear*`
+        );
+      }
+      if (sub.toLowerCase() === 'clear' || sub.toLowerCase() === 'remove' || sub.toLowerCase() === 'del') {
+        await clearUserTanzaApiKey(sender);
+        if (botSelfJid && senderIsOwner) await clearUserTanzaApiKey(botSelfJid);
+        return reply('✅ API key yako binafsi imefutwa. Bot sasa inatumia key ya server.');
+      }
+      const saved = await setUserTanzaApiKey(sender, sub);
+      if (!saved.ok) return reply(`⚠️ ${saved.error}`);
+      if (botSelfJid && senderIsOwner) {
+        await setUserTanzaApiKey(botSelfJid, sub);
+      }
+      return reply(
+        `✅ *API Key yako imehifadhiwa!* (\`${saved.masked}\`)\n` +
+        `Bot yako sasa inatumia Tanza-AI API key yako binafsi kwenye amri zote za AI, Voice, Picha na Video.`
+      );
+    }
+
+    case 'addgroup':
+    case 'allowgroup': {
+      if (!(await requireOwner())) return;
+      const targetJid = String(args[0] || (isGroup ? from : '')).trim();
+      if (!targetJid.endsWith('@g.us')) {
+        return reply(`Tumia: *${prefix}addgroup 120363xxxxxxxx@g.us* (au andika ndani ya group).`);
+      }
+      const res = await addAllowedGroup(targetJid);
+      if (!res.ok) return reply(res.error);
+      await reply(`✅ Group limeongezwa! Bot sasa itajibu kwenye group hilo.\nJID: \`${res.groupJid}\`\nJumla ya groups: ${res.total}`);
+      break;
+    }
+
+    case 'delgroup':
+    case 'removegroup': {
+      if (!(await requireOwner())) return;
+      const targetJid = String(args[0] || (isGroup ? from : '')).trim();
+      if (!targetJid.endsWith('@g.us')) {
+        return reply(`Tumia: *${prefix}delgroup 120363xxxxxxxx@g.us*`);
+      }
+      const res = await removeAllowedGroup(targetJid);
+      await reply(res.removed ? `🗑️ Group limeondolewa kwenye orodha.\n\`${res.groupJid}\`` : 'Group hilo halikuwepo kwenye orodha.');
+      break;
+    }
+
+    case 'allowedgroups':
+    case 'groups': {
+      if (!(await requireOwner())) return;
+      const list = await listAllowedGroups();
+      if (!list.length) {
+        return reply(`Hakuna groups zilizoongezwa bado.\nTumia *${prefix}addgroup <group_jid>* kuruhusu group kujibiwa.`);
+      }
+      await reply(`📋 *Groups Zilizoruhusiwa (${list.length})*\n` + list.map((g, i) => `${i + 1}. \`${g}\``).join('\n'));
       break;
     }
 
@@ -1190,13 +1320,107 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
     }
 
+    case 'zipurl':
+    case 'ziplink':
+    case 'ziptourl':
+    case 'tozip': {
+      if (!downloadMediaBuffer) return reply('Mfumo wa kupakua mafaili hauko tayari.');
+      const quotedMsg = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+      const targetDoc =
+        quotedMsg?.documentMessage ||
+        quotedMsg?.documentWithCaptionMessage?.message?.documentMessage ||
+        m.message?.documentMessage ||
+        m.message?.documentWithCaptionMessage?.message?.documentMessage;
+      if (!targetDoc) {
+        return reply(`Reply kwenye *file la .zip* kisha andika *${prefix}zipurl* kupata link ya kudownload.`);
+      }
+      const origName = String(targetDoc.fileName || '').trim();
+      const mime = String(targetDoc.mimetype || '').toLowerCase();
+      const looksZip =
+        origName.toLowerCase().endsWith('.zip') ||
+        mime.includes('zip') ||
+        mime === 'application/x-zip-compressed';
+      if (!looksZip) {
+        return reply('⚠️ Amri hii ni ya mafaili ya *.zip* pekee.');
+      }
+      try {
+        const zipBuf = await downloadMediaBuffer(targetDoc, 'document');
+        if (zipBuf.length > 10 * 1024 * 1024) {
+          return reply('⚠️ File la .zip ni kubwa mno (kiwango cha juu ni 10 MB).');
+        }
+        if (!isValidZipBuffer(zipBuf)) {
+          return reply('⚠️ File hili halina muundo sahihi wa .zip.');
+        }
+        const filename = makeSafeZipFilename(origName);
+        const dirPath = path.join(__dirname, 'public', 'zip', 'download');
+        try {
+          fs.mkdirSync(dirPath, { recursive: true });
+          fs.writeFileSync(path.join(dirPath, filename), zipBuf);
+        } catch {}
+        await saveUploadedZip({
+          filename,
+          originalName: origName || filename,
+          mimeType: 'application/zip',
+          dataBase64: zipBuf.toString('base64'),
+          sizeBytes: zipBuf.length,
+          uploadedBy: getBareNumber(sender),
+        });
+        const base = String(globalSettings.deployedUrl || runtimeBaseUrl || config.deployedUrl || '').replace(/\/+$/, '');
+        const fullUrl = base ? `${base}/zip/download/${filename}` : `/zip/download/${filename}`;
+        const sizeLabel =
+          zipBuf.length >= 1024 * 1024
+            ? `${(zipBuf.length / (1024 * 1024)).toFixed(2)} MB`
+            : `${Math.max(1, Math.round(zipBuf.length / 1024))} KB`;
+        await reply(
+          `📦 *Link ya ZIP Imetengenezwa!*\n` +
+          `File: *${origName || filename}* (${sizeLabel})\n\n` +
+          `⬇️ Download Link:\n${fullUrl}`
+        );
+      } catch (err) {
+        await reply(`Imeshindwa kutengeneza link ya .zip: ${err.message}`);
+      }
+      break;
+    }
+
     case 'tourl':
     case 'imgurl': {
       if (!downloadMediaBuffer) return reply('Mfumo wa kupakua picha hauko tayari.');
       const quotedMsg = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+      const targetDoc =
+        quotedMsg?.documentMessage ||
+        quotedMsg?.documentWithCaptionMessage?.message?.documentMessage ||
+        m.message?.documentMessage ||
+        m.message?.documentWithCaptionMessage?.message?.documentMessage;
       const targetImg = quotedMsg?.imageMessage || m.message?.imageMessage;
+      if (!targetImg && targetDoc && String(targetDoc.fileName || '').toLowerCase().endsWith('.zip')) {
+        try {
+          const zipBuf = await downloadMediaBuffer(targetDoc, 'document');
+          if (zipBuf.length > 10 * 1024 * 1024) return reply('⚠️ File la .zip ni kubwa mno (max 10 MB).');
+          if (!isValidZipBuffer(zipBuf)) return reply('⚠️ File hili halina muundo sahihi wa .zip.');
+          const origName = String(targetDoc.fileName || '').trim();
+          const filename = makeSafeZipFilename(origName);
+          const dirPath = path.join(__dirname, 'public', 'zip', 'download');
+          try {
+            fs.mkdirSync(dirPath, { recursive: true });
+            fs.writeFileSync(path.join(dirPath, filename), zipBuf);
+          } catch {}
+          await saveUploadedZip({
+            filename,
+            originalName: origName || filename,
+            mimeType: 'application/zip',
+            dataBase64: zipBuf.toString('base64'),
+            sizeBytes: zipBuf.length,
+            uploadedBy: getBareNumber(sender),
+          });
+          const base = String(globalSettings.deployedUrl || runtimeBaseUrl || config.deployedUrl || '').replace(/\/+$/, '');
+          const fullUrl = base ? `${base}/zip/download/${filename}` : `/zip/download/${filename}`;
+          return reply(`📦 *Link ya ZIP Imetengenezwa!*\n${fullUrl}`);
+        } catch (err) {
+          return reply(`Imeshindwa kutengeneza link ya .zip: ${err.message}`);
+        }
+      }
       if (!targetImg) {
-        return reply(`Reply kwenye picha kisha andika *${prefix}tourl* kupata link ya kudumu.`);
+        return reply(`Reply kwenye picha (*${prefix}tourl*) au file la .zip (*${prefix}zipurl*) kupata link ya kudumu.`);
       }
       try {
         const imgBuf = await downloadMediaBuffer(targetImg, 'image');
@@ -1446,6 +1670,17 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
     }
 
+    case 'mpira':
+    case 'livescore':
+    case 'scores':
+    case 'matokeo':
+    case 'soka': {
+      const countryArg = args.join(' ');
+      const output = await getFootballScores(countryArg, prefix);
+      await reply(output);
+      break;
+    }
+
     case 'qrcode': {
       const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl);
       await reply(
@@ -1459,6 +1694,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
     default:
       break;
   }
+  });
 }
 
 module.exports = {

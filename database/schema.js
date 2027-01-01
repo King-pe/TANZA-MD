@@ -30,6 +30,7 @@ const SettingSchema = new mongoose.Schema({
   welcomeEnabled: { type: Boolean, default: true },
   welcomeText: { type: String, default: '' },
   bannedGroups: { type: [String], default: [] },
+  allowedGroups: { type: [String], default: [] },
 });
 
 const SessionSchema = new mongoose.Schema({
@@ -47,6 +48,7 @@ const UserSchema = new mongoose.Schema({
   banned: { type: Boolean, default: false },
   banReason: { type: String, default: '' },
   bannedAt: { type: Date, default: null },
+  tanzaApiKey: { type: String, default: '' },
   lastOrder: {
     order_id: String,
     status: String,
@@ -93,11 +95,22 @@ const BotSessionSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
+const UploadedZipSchema = new mongoose.Schema({
+  filename: { type: String, required: true, unique: true },
+  originalName: { type: String, default: '' },
+  mimeType: { type: String, default: 'application/zip' },
+  dataBase64: { type: String, required: true },
+  sizeBytes: { type: Number, default: 0 },
+  uploadedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+});
+
 const Setting = mongoose.models.Setting || mongoose.model('Setting', SettingSchema);
 const Session = mongoose.models.Session || mongoose.model('Session', SessionSchema);
 const User = mongoose.models.User || mongoose.model('User', UserSchema);
 const PaymentOrder = mongoose.models.PaymentOrder || mongoose.model('PaymentOrder', PaymentOrderSchema);
 const UploadedImage = mongoose.models.UploadedImage || mongoose.model('UploadedImage', UploadedImageSchema);
+const UploadedZip = mongoose.models.UploadedZip || mongoose.model('UploadedZip', UploadedZipSchema);
 const BotSession = mongoose.models.BotSession || mongoose.model('BotSession', BotSessionSchema);
 
-module.exports = { Setting, Session, User, PaymentOrder, UploadedImage, BotSession };
+module.exports = { Setting, Session, User, PaymentOrder, UploadedImage, UploadedZip, BotSession };

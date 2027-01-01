@@ -42,7 +42,11 @@ const {
   getPingHistory,
   getUploadedImage,
   listUploadedImages,
+  getUploadedZip,
+  listUploadedZips,
   getPaymentStats,
+  isGroupAllowed,
+  getEffectiveTanzaApiKey,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
@@ -68,6 +72,7 @@ const {
 } = require('./lib/protection');
 const {
   ENDPOINTS: TANZA_AI_ENDPOINTS,
+  runWithTanzaApiKey,
   callTanzaEndpoint,
   chatCompletions,
   textToVoice,
@@ -597,7 +602,11 @@ function attachSocketEvents(client) {
           if (!body && !audioMsg) continue;
 
           const configuredPrefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
-          const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, client, globalSettings);
+          const participantAlt = m.key?.participantAlt || '';
+          const senderIsOwner =
+            Boolean(m.key.fromMe) ||
+            isOwner(sender, client, globalSettings) ||
+            (participantAlt ? isOwner(participantAlt, client, globalSettings) : false);
           const lowerBody = body.toLowerCase();
 
           // Command handling — supports configured prefix, plus fallback .menu/.help so menu never breaks
@@ -661,29 +670,35 @@ function attachSocketEvents(client) {
             }
           }
 
-          // Private chat auto-reply powered by Tanza-AI (supports text + voice notes + deep male voice reply)
+          // Auto-reply powered by Tanza-AI (private chat OR explicitly allowed group JIDs)
           const isPrivate = !isGroup && !remoteJid.includes('status@broadcast');
-          if (isPrivate && globalSettings.autoAiPrivate) {
+          const groupAllowedForAi = isGroup && (await isGroupAllowed(remoteJid));
+          if ((isPrivate && globalSettings.autoAiPrivate) || (groupAllowedForAi && globalSettings.autoAiGroup)) {
             const user = await getUser(sender);
             if (user.banned && !senderIsOwner) {
               continue;
             }
-            const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
+            const senderIsPaired = senderIsOwner || groupAllowedForAi || (await isPairedAiUser(sender));
             if (globalSettings.mode === 'private' && !senderIsPaired) {
               continue;
             }
 
+            const personalKey = await getEffectiveTanzaApiKey(sender, client?.user?.id || '');
             const apiKeyState = getTanzaApiKeyStatus();
-            if (!apiKeyState.configured) {
-              await client.sendMessage(
-                remoteJid,
-                {
-                  text: `Habari! Mimi ni *Tanza-MD*. TANZA_AI_API_KEY haijawekwa kwenye Environment Variables za server/Vercel bado. Tumia amri *${configuredPrefix}menu*.`,
-                },
-                { quoted: m }
-              );
+            if (!personalKey && !apiKeyState.configured) {
+              if (isPrivate) {
+                await client.sendMessage(
+                  remoteJid,
+                  {
+                    text: `Habari! Mimi ni *Tanza-MD*. TANZA_AI_API_KEY haijawekwa kwenye server bado. Unaweza kuweka yako binafsi kwa *${configuredPrefix}apikey <key>* au tumia *${configuredPrefix}menu*.`,
+                  },
+                  { quoted: m }
+                );
+              }
               continue;
             }
+
+            await runWithTanzaApiKey(personalKey, async () => {
 
             let aiPromptText = body;
             let voiceTranscribed = false;
@@ -697,7 +712,7 @@ function attachSocketEvents(client) {
                     { text: buildCoinPromptText(configuredPrefix, userCoins) },
                     { quoted: m }
                   );
-                  continue;
+                  return;
                 }
               }
 
@@ -705,7 +720,7 @@ function attachSocketEvents(client) {
                 const audioBuf = await downloadMediaBuffer(audioMsg, 'audio');
                 if (audioBuf.length > 8 * 1024 * 1024) {
                   await client.sendMessage(remoteJid, { text: 'Voice note ni kubwa mno (max 8 MB).' }, { quoted: m });
-                  continue;
+                  return;
                 }
                 const tr = await transcribeAudio(
                   audioBuf.toString('base64'),
@@ -718,12 +733,12 @@ function attachSocketEvents(client) {
                     { text: `Imeshindwa kusikiliza voice note: ${tr.error}` },
                     { quoted: m }
                   );
-                  continue;
+                  return;
                 }
                 aiPromptText = String(tr.data?.text || tr.data?.transcription || tr.data?.transcript || '').trim();
                 if (!aiPromptText) {
                   await client.sendMessage(remoteJid, { text: 'Sauti haijapatikana vizuri kwenye voice note.' }, { quoted: m });
-                  continue;
+                  return;
                 }
                 voiceTranscribed = true;
                 if (!senderIsOwner) {
@@ -740,11 +755,11 @@ function attachSocketEvents(client) {
                   { text: `Imeshindwa kusoma voice note: ${err.message}` },
                   { quoted: m }
                 );
-                continue;
+                return;
               }
             }
 
-            if (!aiPromptText) continue;
+            if (!aiPromptText) return;
 
             if (!senderIsOwner) {
               const userCoins = await getUserCoins(sender);
@@ -755,7 +770,7 @@ function attachSocketEvents(client) {
                   { text: buildCoinPromptText(configuredPrefix, userCoins) },
                   { quoted: m }
                 );
-                continue;
+                return;
               }
             }
 
@@ -830,6 +845,7 @@ function attachSocketEvents(client) {
                 { quoted: m }
               );
             }
+            });
           }
         }
       } catch (err) {
@@ -897,6 +913,42 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   capturePublicOriginFromRequest(req);
   next();
+});
+
+// Public ZIP download route for .zipurl uploads (must run BEFORE express.static)
+const UPLOADED_ZIPS_DIR = path.resolve(PUBLIC_DIR, 'zip', 'download');
+app.get('/zip/download/:filename', async (req, res) => {
+  try {
+    const rawName = String(req.params.filename || '').trim();
+    const safeName = path.basename(rawName);
+    if (!rawName || rawName !== safeName || !/^[a-zA-Z0-9_-]+\.zip$/i.test(safeName)) {
+      return res.status(400).json({ ok: false, error: 'Jina la file la ZIP sio sahihi.' });
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const diskPath = path.resolve(UPLOADED_ZIPS_DIR, safeName);
+    if (diskPath.startsWith(UPLOADED_ZIPS_DIR + path.sep) && fs.existsSync(diskPath)) {
+      return res.sendFile(diskPath);
+    }
+
+    const stored = await getUploadedZip(safeName);
+    if (!stored || !stored.dataBase64) {
+      res.removeHeader('Content-Disposition');
+      return res.status(404).json({ ok: false, error: 'File la ZIP halijapatikana.' });
+    }
+    return res.send(Buffer.from(stored.dataBase64, 'base64'));
+  } catch {
+    res.removeHeader('Content-Disposition');
+    return res.status(500).json({ ok: false, error: 'Imeshindwa kupakua file la ZIP.' });
+  }
+});
+
+// Prevent express.static from serving /zip/* directly without validation/headers
+app.use('/zip', (req, res) => {
+  res.status(404).json({ ok: false, error: 'File la ZIP halijapatikana.' });
 });
 
 // Serve static UI and uploaded assets
@@ -1899,6 +1951,23 @@ app.get('/api/images', requireOwnerAuth, async (req, res) => {
       sizeBytes: row.sizeBytes,
       createdAt: row.createdAt,
       url: base ? `${base}/image/${row.filename}` : `/image/${row.filename}`,
+    })),
+  });
+});
+
+// Owner-only list of uploaded .zipurl files
+app.get('/api/zips', requireOwnerAuth, async (req, res) => {
+  const settings = await getSetting('global');
+  const base = getPublicBaseUrl(settings).replace(/\/+$/, '');
+  const rows = await listUploadedZips(50);
+  res.json({
+    ok: true,
+    zips: rows.map((row) => ({
+      filename: row.filename,
+      originalName: row.originalName,
+      sizeBytes: row.sizeBytes,
+      createdAt: row.createdAt,
+      url: base ? `${base}/zip/download/${row.filename}` : `/zip/download/${row.filename}`,
     })),
   });
 });
