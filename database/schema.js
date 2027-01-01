@@ -95,6 +95,7 @@ const BotSessionSchema = new mongoose.Schema({
   status: { type: String, default: 'starting' },
   connected: { type: Boolean, default: false },
   isRegistered: { type: Boolean, default: false },
+  prefix: { type: String, default: '' },
   connectedAt: { type: Date, default: null },
   lastSeenAt: { type: Date, default: Date.now },
   createdAt: { type: Date, default: Date.now },

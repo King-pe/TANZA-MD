@@ -9,6 +9,46 @@ mongoose.set('bufferCommands', false);
 let mongoConnected = false;
 
 const SESSIONS_INDEX_FILE = path.resolve(process.cwd(), 'auth_sessions_multi', '_sessions_index.json');
+const BOT_PREFIXES_FILE = path.resolve(process.cwd(), 'auth_sessions_multi', '_prefixes.json');
+const memoryBotPrefixes = new Map();
+
+function loadBotPrefixesFromDisk() {
+  try {
+    if (!fs.existsSync(BOT_PREFIXES_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(BOT_PREFIXES_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [key, val] of Object.entries(raw)) {
+        const cleanKey = String(key || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const cleanPrefix = sanitizeBotPrefix(val);
+        if (cleanKey && cleanPrefix) {
+          memoryBotPrefixes.set(cleanKey, cleanPrefix);
+        }
+      }
+    }
+  } catch {}
+}
+
+function saveBotPrefixesToDisk() {
+  try {
+    fs.mkdirSync(path.dirname(BOT_PREFIXES_FILE), { recursive: true });
+    const obj = {};
+    for (const [key, val] of memoryBotPrefixes.entries()) {
+      obj[key] = val;
+    }
+    const tmpPath = `${BOT_PREFIXES_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(tmpPath, BOT_PREFIXES_FILE);
+  } catch {}
+}
+
+function sanitizeBotPrefix(raw) {
+  const clean = String(raw ?? '').trim();
+  if (!clean || /\s/.test(clean)) return '';
+  // Allow 1 to 3 non-whitespace characters (supports ., !, #, /, $, *, ?, +, etc.)
+  return Array.from(clean).slice(0, 3).join('');
+}
+
+loadBotPrefixesFromDisk();
 
 // In-memory store ensures instant boot and full functionality without external MongoDB
 const memorySettings = new Map();
@@ -51,6 +91,7 @@ function saveBotSessionsIndexToDisk() {
       status: r.status || 'offline',
       connected: Boolean(r.connected),
       isRegistered: Boolean(r.isRegistered),
+      prefix: sanitizeBotPrefix(r.prefix || ''),
       connectedAt: r.connectedAt || null,
       lastSeenAt: r.lastSeenAt || null,
       createdAt: r.createdAt || null,
@@ -956,6 +997,82 @@ async function listUploadedZips(limit = 30) {
   return out.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit);
 }
 
+function resolvePrefixStoreKey(sessionIdOrPhone) {
+  const clean = String(sessionIdOrPhone || '')
+    .split('@')[0]
+    .split(':')[0]
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  return clean || 'primary';
+}
+
+async function getBotPrefix(sessionIdOrPhone, fallbackPrefix = '.') {
+  const key = resolvePrefixStoreKey(sessionIdOrPhone);
+  const fallback = sanitizeBotPrefix(fallbackPrefix) || '.';
+  if (memoryBotPrefixes.has(key)) {
+    return memoryBotPrefixes.get(key) || fallback;
+  }
+  const session = await getBotSession(key);
+  if (session?.prefix) {
+    const clean = sanitizeBotPrefix(session.prefix);
+    if (clean) {
+      memoryBotPrefixes.set(key, clean);
+      return clean;
+    }
+  }
+  if (isMongoReady()) {
+    try {
+      const setting = await Setting.findOne({ id: `prefix:${key}` }).lean();
+      if (setting?.prefix) {
+        const clean = sanitizeBotPrefix(setting.prefix);
+        if (clean) {
+          memoryBotPrefixes.set(key, clean);
+          return clean;
+        }
+      }
+    } catch {}
+  }
+  return fallback;
+}
+
+async function setBotPrefix(sessionIdOrPhone, rawPrefix) {
+  const key = resolvePrefixStoreKey(sessionIdOrPhone);
+  const clean = sanitizeBotPrefix(rawPrefix);
+  if (!clean) {
+    return { ok: false, error: 'Prefix si sahihi. Tumia alama 1 hadi 3 bila nafasi (mfano: `.` au `!` au `#` au `/`).' };
+  }
+  memoryBotPrefixes.set(key, clean);
+  saveBotPrefixesToDisk();
+
+  if (memoryBotSessions.has(key)) {
+    await upsertBotSession(key, { prefix: clean });
+  }
+  if (isMongoReady()) {
+    try {
+      await Setting.findOneAndUpdate(
+        { id: `prefix:${key}` },
+        { $set: { id: `prefix:${key}`, prefix: clean } },
+        { upsert: true, new: true }
+      );
+    } catch {}
+  }
+  return { ok: true, key, prefix: clean };
+}
+
+async function clearBotPrefix(sessionIdOrPhone, fallbackPrefix = '.') {
+  const key = resolvePrefixStoreKey(sessionIdOrPhone);
+  memoryBotPrefixes.delete(key);
+  saveBotPrefixesToDisk();
+  if (memoryBotSessions.has(key)) {
+    await upsertBotSession(key, { prefix: '' });
+  }
+  if (isMongoReady()) {
+    try {
+      await Setting.deleteOne({ id: `prefix:${key}` });
+    } catch {}
+  }
+  return { ok: true, key, prefix: sanitizeBotPrefix(fallbackPrefix) || '.' };
+}
+
 module.exports = {
   connectDB,
   isMongoReady,
@@ -1015,4 +1132,8 @@ module.exports = {
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
+  sanitizeBotPrefix,
+  getBotPrefix,
+  setBotPrefix,
+  clearBotPrefix,
 };

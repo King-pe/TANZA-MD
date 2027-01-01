@@ -39,6 +39,9 @@ const {
   markOrderFailed,
   saveUploadedImage,
   saveUploadedZip,
+  getBotPrefix,
+  setBotPrefix,
+  clearBotPrefix,
 } = require('./database/db');
 const {
   COIN_PACKAGES,
@@ -199,7 +202,7 @@ const MENU_CATEGORIES = [
     key: 'settings',
     icon: '⚙️',
     label: 'SETTINGS',
-    commands: ['autochannelreact', 'autojoin', 'autotyping', 'join', 'react', 'setowner', 'setreactchannel', 'setstatusreply', 'statuscomment', 'statusreact', 'statusview'],
+    commands: ['autochannelreact', 'autojoin', 'autotyping', 'join', 'prefix', 'react', 'setowner', 'setprefix', 'setreactchannel', 'setstatusreply', 'statuscomment', 'statusreact', 'statusview'],
   },
 ];
 
@@ -347,6 +350,7 @@ function isValidZipBuffer(buf) {
 
 async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', extras = {}) {
   const downloadMediaBuffer = typeof extras.downloadMediaBuffer === 'function' ? extras.downloadMediaBuffer : null;
+  const sessionId = String(extras.sessionId || 'primary').trim() || 'primary';
   const from = m.key.remoteJid;
   const isGroup = from.endsWith('@g.us');
   const sender = m.key.fromMe ? getBotJid(sock) : (m.key.participant || from);
@@ -359,6 +363,18 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
     Boolean(m.key.fromMe) ||
     isOwner(sender, sock, globalSettings) ||
     (participantAlt ? isOwner(participantAlt, sock, globalSettings) : false);
+  // Strict per-bot owner check for changing THIS bot's own prefix (never lets another user or global config.ownerNumber overwrite it)
+  const isSelfBotJid = (jid) => {
+    const sNum = getBareNumber(jid);
+    if (!sNum) return false;
+    const bNum = getBareNumber(sock?.user?.id || '');
+    const bLid = getBareNumber(sock?.user?.lid || '');
+    return Boolean((bNum && sNum === bNum) || (bLid && sNum === bLid));
+  };
+  const senderIsThisBotOwner =
+    sessionId === 'primary'
+      ? senderIsOwner
+      : Boolean(m.key.fromMe) || isSelfBotJid(sender) || (participantAlt ? isSelfBotJid(participantAlt) : false);
   const groupIsAllowed = isGroup ? await isGroupAllowed(from) : false;
   const senderIsPaired = senderIsOwner || groupIsAllowed || (await isPairedAiUser(sender));
   const effectiveApiKey = await getEffectiveTanzaApiKey(sender, sock?.user?.id || '');
@@ -1212,6 +1228,42 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
         `• *${prefix}antiban off*\n` +
         `• *${prefix}antiban reset*\n\n` +
         `_Kumbuka: Hakuna bot inayotoa kinga ya 100%, lakini ulinzi huu unapunguza sana hatari ya kufungiwa._`
+      );
+    }
+
+    case 'setprefix':
+    case 'prefix': {
+      if (!senderIsThisBotOwner) {
+        return reply('🔒 Mmiliki wa bot hii pekee ndiye anayeweza kubadilisha prefix yake.');
+      }
+      const rawArg = String(args[0] || '').trim();
+      const defaultFallback = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
+      if (!rawArg || rawArg.toLowerCase() === 'status') {
+        const curPrefix = await getBotPrefix(sessionId, defaultFallback);
+        return reply(
+          `🔤 *Prefix ya Bot Yako:* \`${curPrefix}\`\n\n` +
+          `Kubadilisha (kwa bot *yako pekee*, haiathiri wengine):\n` +
+          `• *${curPrefix}setprefix !*\n` +
+          `• *${curPrefix}setprefix #*\n` +
+          `• *${curPrefix}setprefix /*\n` +
+          `• *${curPrefix}setprefix reset* (kurudi kwenye \`${defaultFallback}\`)`
+        );
+      }
+      if (['reset', 'default', 'clear'].includes(rawArg.toLowerCase())) {
+        const resetRes = await clearBotPrefix(sessionId, defaultFallback);
+        return reply(
+          `✅ Prefix ya *bot yako pekee* imerudishwa kuwa \`${resetRes.prefix}\`.\n` +
+          `Mfano: *${resetRes.prefix}menu*`
+        );
+      }
+      const saved = await setBotPrefix(sessionId, rawArg);
+      if (!saved.ok) return reply(`⚠️ ${saved.error}`);
+      return reply(
+        `✅ *Prefix ya Bot Yako Imebadilishwa!*\n` +
+        `Prefix mpya: \`${saved.prefix}\`\n\n` +
+        `• Inatumika kwenye *bot yako pekee* (haiwaathiri watumiaji wengine).\n` +
+        `• Mfano: *${saved.prefix}menu* · *${saved.prefix}ping*\n` +
+        `• Kurudisha ya awali: *${saved.prefix}setprefix reset*`
       );
     }
 

@@ -48,6 +48,7 @@ const {
   isGroupAllowed,
   getEffectiveTanzaApiKey,
   upsertBotSession,
+  getBotPrefix,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
@@ -537,7 +538,7 @@ async function startWhatsApp() {
 
     client.ev.on('creds.update', persistCreds);
 
-    attachSocketEvents(client);
+    attachSocketEvents(client, 'primary');
   } catch (err) {
     connectionStatus = 'error';
     lastError = err.message;
@@ -550,7 +551,7 @@ async function startWhatsApp() {
   return startPromise;
 }
 
-function attachSocketEvents(client) {
+function attachSocketEvents(client, sessionId = 'primary') {
     client.ev.on('messages.upsert', async (chatUpdate) => {
       try {
         const messages = chatUpdate.messages || [];
@@ -655,7 +656,8 @@ function attachSocketEvents(client) {
           const body = getMessageText(m);
           if (!body && !audioMsg) continue;
 
-          const configuredPrefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
+          const fallbackPrefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
+          const configuredPrefix = await getBotPrefix(sessionId, fallbackPrefix);
           const participantAlt = m.key?.participantAlt || '';
           const senderIsOwner =
             Boolean(m.key.fromMe) ||
@@ -663,7 +665,7 @@ function attachSocketEvents(client) {
             (participantAlt ? isOwner(participantAlt, client, globalSettings) : false);
           const lowerBody = body.toLowerCase();
 
-          // Command handling — supports configured prefix, plus fallback .menu/.help so menu never breaks
+          // Command handling — uses THIS bot's own isolated prefix (+ fallback .menu/.help so users never get locked out)
           let matchedPrefix = '';
           let commandBody = body;
           if (body) {
@@ -680,14 +682,14 @@ function attachSocketEvents(client) {
           if (matchedPrefix) {
             const cmdName = commandBody.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() || '';
             const jidType = isGroup ? 'group' : remoteJid.endsWith('@lid') ? 'lid' : 'dm';
-            console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} jidType=${jidType} type=${chatUpdate.type || 'unknown'}`);
+            console.log(`[WA CMD] session=${sessionId} cmd=${cmdName} prefix=${matchedPrefix} fromMe=${Boolean(m.key.fromMe)} jidType=${jidType} type=${chatUpdate.type || 'unknown'}`);
             await handleCommand(
               client,
               m,
               commandBody,
               matchedPrefix,
               getPublicBaseUrl(globalSettings),
-              { downloadMediaBuffer }
+              { downloadMediaBuffer, sessionId, botPrefix: configuredPrefix }
             );
             continue;
           }
@@ -946,7 +948,7 @@ function attachSocketEvents(client) {
 const multiSessions = createMultiSessionManager({
   loadBaileys,
   isServerless: IS_VERCEL_SERVERLESS,
-  attachEvents: (sock) => attachSocketEvents(sock),
+  attachEvents: (sock, entry) => attachSocketEvents(sock, entry?.sessionId || 'primary'),
 });
 
 // Express setup
