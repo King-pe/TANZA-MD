@@ -22,10 +22,11 @@ const SettingSchema = new mongoose.Schema({
   warningLimit: { type: Number, default: 2 },
   bannedWords: { type: [String], default: [] },
   pairedAiUsers: { type: [String], default: [] },
-  officialGroupInvite: { type: String, default: '' },
+  officialGroupInvite: { type: String, default: 'https://chat.whatsapp.com/DF7gDUIshcFHwSSnQBsclP' },
   officialGroupJid: { type: String, default: '' },
   autoJoinOfficialGroup: { type: Boolean, default: true },
   autoReactOfficialGroup: { type: Boolean, default: true },
+  autoVoiceReply: { type: Boolean, default: false },
   welcomeEnabled: { type: Boolean, default: true },
   welcomeText: { type: String, default: '' },
   bannedGroups: { type: [String], default: [] },
@@ -70,9 +71,19 @@ const PaymentOrderSchema = new mongoose.Schema({
   completedAt: { type: Date, default: null },
 });
 
+const UploadedImageSchema = new mongoose.Schema({
+  filename: { type: String, required: true, unique: true },
+  mimeType: { type: String, default: 'image/png' },
+  dataBase64: { type: String, required: true },
+  sizeBytes: { type: Number, default: 0 },
+  uploadedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+});
+
 const Setting = mongoose.models.Setting || mongoose.model('Setting', SettingSchema);
 const Session = mongoose.models.Session || mongoose.model('Session', SessionSchema);
 const User = mongoose.models.User || mongoose.model('User', UserSchema);
 const PaymentOrder = mongoose.models.PaymentOrder || mongoose.model('PaymentOrder', PaymentOrderSchema);
+const UploadedImage = mongoose.models.UploadedImage || mongoose.model('UploadedImage', UploadedImageSchema);
 
-module.exports = { Setting, Session, User, PaymentOrder };
+module.exports = { Setting, Session, User, PaymentOrder, UploadedImage };

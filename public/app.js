@@ -718,7 +718,7 @@
     $('set-statuscomment').checked = Boolean(s.statuscomment);
     $('set-react').checked = Boolean(s.react);
     if ($('set-official-group-invite')) {
-      $('set-official-group-invite').value = s.officialGroupInvite || '';
+      $('set-official-group-invite').value = s.officialGroupInvite || 'https://chat.whatsapp.com/DF7gDUIshcFHwSSnQBsclP';
     }
     if ($('set-official-group-jid')) {
       $('set-official-group-jid').value = s.officialGroupJid || '';
@@ -734,6 +734,9 @@
     }
     if ($('set-welcome-enabled')) {
       $('set-welcome-enabled').checked = s.welcomeEnabled !== false;
+    }
+    if ($('set-auto-voice-reply')) {
+      $('set-auto-voice-reply').checked = Boolean(s.autoVoiceReply);
     }
     if ($('set-public-pairing')) {
       $('set-public-pairing').checked = s.publicPairingEnabled !== false;
@@ -1099,12 +1102,12 @@
           statusview: $('set-statusview').checked,
           statuscomment: $('set-statuscomment').checked,
           react: $('set-react').checked,
-          officialGroupInvite: $('set-official-group-invite') ? $('set-official-group-invite').value.trim() : '',
           officialGroupJid: $('set-official-group-jid') ? $('set-official-group-jid').value.trim() : '',
           welcomeText: $('set-welcome-text') ? $('set-welcome-text').value.trim() : '',
           autoJoinOfficialGroup: $('set-auto-join-official') ? $('set-auto-join-official').checked : true,
           autoReactOfficialGroup: $('set-auto-react-official') ? $('set-auto-react-official').checked : true,
           welcomeEnabled: $('set-welcome-enabled') ? $('set-welcome-enabled').checked : true,
+          autoVoiceReply: $('set-auto-voice-reply') ? $('set-auto-voice-reply').checked : false,
           publicPairingEnabled: $('set-public-pairing') ? $('set-public-pairing').checked : true,
         },
         'Mipangilio ya Tanza-MD imehifadhiwa.'

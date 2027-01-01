@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('../config');
-const { Setting, User, Session, PaymentOrder } = require('./schema');
+const { Setting, User, Session, PaymentOrder, UploadedImage } = require('./schema');
 
 mongoose.set('bufferCommands', false);
 
@@ -10,6 +10,7 @@ let mongoConnected = false;
 const memorySettings = new Map();
 const memoryUsers = new Map();
 const memoryPaymentOrders = new Map();
+const memoryUploadedImages = new Map();
 const memoryGroupGuards = new Map();
 const memoryPingTargets = [];
 const memoryPingHistory = [];
@@ -53,10 +54,11 @@ function createDefaultGlobalSetting() {
     bannedWords: [...DEFAULT_BANNED_WORDS],
     pairedAiUsers: [],
     allowOwnerBypassProtection: false,
-    officialGroupInvite: (process.env.OFFICIAL_GROUP_INVITE || '').trim(),
+    officialGroupInvite: config.officialGroupInvite,
     officialGroupJid: (process.env.OFFICIAL_GROUP_JID || '').trim(),
     autoJoinOfficialGroup: true,
     autoReactOfficialGroup: true,
+    autoVoiceReply: false,
     welcomeEnabled: true,
     welcomeText: '',
     bannedGroups: [],
@@ -541,6 +543,71 @@ async function markOrderFailed(idOrRef, reason = '') {
   return order;
 }
 
+async function saveUploadedImage({ filename, mimeType = 'image/png', dataBase64, sizeBytes = 0, uploadedBy = '' }) {
+  const safeName = String(filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeName || !dataBase64) return null;
+  const doc = {
+    filename: safeName,
+    mimeType,
+    dataBase64,
+    sizeBytes,
+    uploadedBy,
+    createdAt: new Date(),
+  };
+  memoryUploadedImages.set(safeName, doc);
+  if (memoryUploadedImages.size > 100) {
+    const oldest = memoryUploadedImages.keys().next().value;
+    memoryUploadedImages.delete(oldest);
+  }
+  if (isMongoReady()) {
+    try {
+      await UploadedImage.findOneAndUpdate({ filename: safeName }, doc, { upsert: true, new: true });
+    } catch (err) {
+      console.warn('UploadedImage save fallback to memory:', err.message);
+    }
+  }
+  return doc;
+}
+
+async function getUploadedImage(filename) {
+  const safeName = String(filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeName) return null;
+  if (memoryUploadedImages.has(safeName)) return memoryUploadedImages.get(safeName);
+  if (isMongoReady()) {
+    try {
+      const found = await UploadedImage.findOne({ filename: safeName }).lean();
+      if (found) {
+        memoryUploadedImages.set(safeName, found);
+        return found;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function listUploadedImages(limit = 30) {
+  const out = [];
+  if (isMongoReady()) {
+    try {
+      const rows = await UploadedImage.find({}, { dataBase64: 0 })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .lean();
+      return rows;
+    } catch {}
+  }
+  for (const item of memoryUploadedImages.values()) {
+    out.push({
+      filename: item.filename,
+      mimeType: item.mimeType,
+      sizeBytes: item.sizeBytes,
+      uploadedBy: item.uploadedBy,
+      createdAt: item.createdAt,
+    });
+  }
+  return out.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit);
+}
+
 module.exports = {
   connectDB,
   isMongoReady,
@@ -555,6 +622,9 @@ module.exports = {
   getPaymentOrder,
   markOrderCompletedAndCredit,
   markOrderFailed,
+  saveUploadedImage,
+  getUploadedImage,
+  listUploadedImages,
   listBannedUsers,
   getGroupGuard,
   updateGroupGuard,

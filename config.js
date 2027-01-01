@@ -52,6 +52,8 @@ function detectPlatformUrl() {
 }
 
 const MENU_IMAGE_FILE = path.join(__dirname, 'public', 'assets', 'kazamoyo', 'image_3181a184.png');
+const OFFICIAL_GROUP_INVITE_CODE = 'DF7gDUIshcFHwSSnQBsclP';
+const OFFICIAL_GROUP_INVITE_URL = `https://chat.whatsapp.com/${OFFICIAL_GROUP_INVITE_CODE}`;
 
 const config = {
   botName: 'Tanza-MD',
@@ -61,6 +63,8 @@ const config = {
   defaultMode: process.env.BOT_MODE === 'public' ? 'public' : 'private',
   deployedUrl: detectPlatformUrl(),
   pingIntervalMs: Math.max(60000, Number(process.env.PING_INTERVAL_MS) || 180000),
+  officialGroupInviteCode: OFFICIAL_GROUP_INVITE_CODE,
+  officialGroupInvite: OFFICIAL_GROUP_INVITE_URL,
   menuImageFile: MENU_IMAGE_FILE,
   menuImagePublicPath: '/assets/kazamoyo/image_3181a184.png',
   thumbImageUrl: (process.env.THUMB_IMAGE || '').trim(),
@@ -68,7 +72,9 @@ const config = {
     baseUrl: (process.env.TANZA_AI_BASE_URL || 'https://www.ptaditech.xyz/api/v1').replace(/\/+$/, ''),
     defaultModel: 'tanza-ai-fast',
     powerfulModel: 'tanza-ai-powerful',
+    defaultMaleVoice: 'Charon',
     timeoutMs: 30000,
+    videoTimeoutMs: 90000,
   },
   normalizePhone,
   normalizeOrigin,

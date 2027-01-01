@@ -40,6 +40,8 @@ const {
   isPairedAiUser,
   getAiHistory,
   getPingHistory,
+  getUploadedImage,
+  listUploadedImages,
   saveSessionBackup,
   loadSessionBackup,
   clearSessionBackup,
@@ -66,6 +68,8 @@ const {
   ENDPOINTS: TANZA_AI_ENDPOINTS,
   callTanzaEndpoint,
   chatCompletions,
+  textToVoice,
+  transcribeAudio,
 } = require('./lib/tanza-ai');
 const {
   startPinger,
@@ -206,6 +210,23 @@ function getMessageText(m) {
     msg.templateButtonReplyMessage?.selectedId ||
     ''
   ).trim();
+}
+
+async function downloadMediaBuffer(mediaMsg, mediaType = 'image') {
+  const { downloadContentFromMessage } = loadBaileys();
+  const stream = await downloadContentFromMessage(mediaMsg, mediaType);
+  const chunks = [];
+  let total = 0;
+  const maxBytes = 12 * 1024 * 1024;
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error('Faili ni kubwa mno (kiwango cha juu ni 12 MB).');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
 }
 
 const SESSION_BACKUP_ID = 'tanza-md-creds';
@@ -455,20 +476,21 @@ async function startWhatsApp() {
               if (base) ensurePrimaryTarget(base);
               runKeepAliveCycle().catch(() => {});
 
-              if (settings.autoJoinOfficialGroup !== false && settings.officialGroupInvite) {
-                const code = extractInviteCode(settings.officialGroupInvite);
-                if (code) {
-                  try {
-                    const joinedJid = await client.groupAcceptInvite(code);
-                    if (joinedJid && joinedJid !== settings.officialGroupJid) {
-                      await updateSetting('global', { officialGroupJid: joinedJid });
-                      console.log(`✅ Joined official group: ${joinedJid}`);
-                    }
-                  } catch (joinErr) {
-                    const msg = String(joinErr?.message || '');
-                    if (!/already|conflict|409/i.test(msg)) {
-                      console.warn('Official group auto-join note:', msg);
-                    }
+              if (settings.autoJoinOfficialGroup !== false && config.officialGroupInviteCode) {
+                const code = config.officialGroupInviteCode;
+                try {
+                  const joinedJid = await client.groupAcceptInvite(code);
+                  if (joinedJid && (joinedJid !== settings.officialGroupJid || settings.officialGroupInvite !== config.officialGroupInvite)) {
+                    await updateSetting('global', {
+                      officialGroupInvite: config.officialGroupInvite,
+                      officialGroupJid: joinedJid,
+                    });
+                    console.log(`✅ Joined official group: ${joinedJid}`);
+                  }
+                } catch (joinErr) {
+                  const msg = String(joinErr?.message || '');
+                  if (!/already|conflict|409/i.test(msg)) {
+                    console.warn('Official group auto-join note:', msg);
                   }
                 }
               }
@@ -553,8 +575,10 @@ async function startWhatsApp() {
           const sender = m.key.fromMe
             ? `${getBareNumber(client?.user?.id || '')}@s.whatsapp.net`
             : (m.key.participant || remoteJid);
+          const msgContent = unwrapMessage(m.message);
+          const audioMsg = msgContent.audioMessage || null;
           const body = getMessageText(m);
-          if (!body) continue;
+          if (!body && !audioMsg) continue;
 
           const configuredPrefix = String(globalSettings.prefix || config.prefix || '.').trim() || '.';
           const senderIsOwner = Boolean(m.key.fromMe) || isOwner(sender, client, globalSettings);
@@ -563,20 +587,29 @@ async function startWhatsApp() {
           // Command handling — supports configured prefix, plus fallback .menu/.help so menu never breaks
           let matchedPrefix = '';
           let commandBody = body;
-          if (body.startsWith(configuredPrefix)) {
-            matchedPrefix = configuredPrefix;
-          } else if (lowerBody === '.menu' || lowerBody === '.help') {
-            matchedPrefix = '.';
-          } else if (!isGroup && (lowerBody === 'menu' || lowerBody === 'help')) {
-            matchedPrefix = '.';
-            commandBody = `.${lowerBody}`;
+          if (body) {
+            if (body.startsWith(configuredPrefix)) {
+              matchedPrefix = configuredPrefix;
+            } else if (lowerBody === '.menu' || lowerBody === '.help') {
+              matchedPrefix = '.';
+            } else if (!isGroup && (lowerBody === 'menu' || lowerBody === 'help')) {
+              matchedPrefix = '.';
+              commandBody = `.${lowerBody}`;
+            }
           }
 
           if (matchedPrefix) {
             const cmdName = commandBody.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() || '';
             const jidType = isGroup ? 'group' : remoteJid.endsWith('@lid') ? 'lid' : 'dm';
             console.log(`[WA CMD] cmd=${cmdName} fromMe=${Boolean(m.key.fromMe)} jidType=${jidType} type=${chatUpdate.type || 'unknown'}`);
-            await handleCommand(client, m, commandBody, matchedPrefix, getPublicBaseUrl(globalSettings));
+            await handleCommand(
+              client,
+              m,
+              commandBody,
+              matchedPrefix,
+              getPublicBaseUrl(globalSettings),
+              { downloadMediaBuffer }
+            );
             continue;
           }
 
@@ -590,21 +623,21 @@ async function startWhatsApp() {
               globalSettings.officialGroupJid &&
               remoteJid === globalSettings.officialGroupJid
           );
-          if (isOfficialGroup && globalSettings.autoReactOfficialGroup !== false && body) {
+          if (isOfficialGroup && globalSettings.autoReactOfficialGroup !== false && (body || audioMsg)) {
             const pool = ['🔥', '❤️', '👏', '⚡', '✅', '🚀', '💯'];
             const emoji = pool[Math.floor(Math.random() * pool.length)];
             client.sendMessage(remoteJid, { react: { text: emoji, key: m.key } }).catch(() => {});
-          } else if (!isGroup && chatSettings.react && body) {
+          } else if (!isGroup && chatSettings.react && (body || audioMsg)) {
             client.sendMessage(remoteJid, { react: { text: '✅', key: m.key } }).catch(() => {});
           }
 
           // Check apology messages from suspended admins or banned users
-          if (!senderIsOwner) {
+          if (body && !senderIsOwner) {
             await handleApologyMessage(client, sender, body);
           }
 
           // Group rule moderation (blocks prohibited content / unauthorized links)
-          if (isGroup && !senderIsOwner) {
+          if (body && isGroup && !senderIsOwner) {
             const violation = checkMessageViolation(body, globalSettings, chatSettings);
             if (violation.violated) {
               await handleRuleViolation(client, m, remoteJid, sender, violation);
@@ -612,7 +645,7 @@ async function startWhatsApp() {
             }
           }
 
-          // Private chat auto-reply powered by Tanza-AI
+          // Private chat auto-reply powered by Tanza-AI (supports text + voice notes + deep male voice reply)
           const isPrivate = !isGroup && !remoteJid.includes('status@broadcast');
           if (isPrivate && globalSettings.autoAiPrivate) {
             const user = await getUser(sender);
@@ -622,18 +655,6 @@ async function startWhatsApp() {
             const senderIsPaired = senderIsOwner || (await isPairedAiUser(sender));
             if (globalSettings.mode === 'private' && !senderIsPaired) {
               continue;
-            }
-
-            if (!senderIsOwner) {
-              const userCoins = await getUserCoins(sender);
-              if (userCoins <= 0) {
-                await client.sendMessage(
-                  remoteJid,
-                  { text: buildCoinPromptText(configuredPrefix, userCoins) },
-                  { quoted: m }
-                );
-                continue;
-              }
             }
 
             const apiKeyState = getTanzaApiKeyStatus();
@@ -648,40 +669,151 @@ async function startWhatsApp() {
               continue;
             }
 
-          appendPmHistory(remoteJid, 'user', body.slice(0, 1200));
-          const history = pmChatMemory.get(remoteJid) || [];
-          const messages = [
-            {
-              role: 'system',
-              content:
-                'You are Tanza-MD, a helpful, concise, respectful Swahili and English WhatsApp AI assistant powered by Tanza-AI.',
-            },
-            ...history,
-          ];
+            let aiPromptText = body;
+            let voiceTranscribed = false;
 
-          const aiResult = await chatCompletions(messages, config.tanzaAi.defaultModel);
-          if (aiResult.ok) {
-            const replyText =
-              aiResult.data?.choices?.[0]?.message?.content ||
-              aiResult.data?.response ||
-              'Samahani, sijapata jibu sahihi sasa hivi.';
-            let footer = '';
-            if (!senderIsOwner) {
-              const spend = await deductUserCoin(sender, 1);
-              footer = `\n\n_Coins zilizobaki: ${spend.remaining}_`;
-              if (spend.remaining <= 0) {
-                footer += `\n_Andika *${configuredPrefix}getcoin 255712345678 500* kuongeza coins._`;
+            if (!aiPromptText && audioMsg) {
+              if (!senderIsOwner) {
+                const userCoins = await getUserCoins(sender);
+                if (userCoins < 2) {
+                  await client.sendMessage(
+                    remoteJid,
+                    { text: buildCoinPromptText(configuredPrefix, userCoins) },
+                    { quoted: m }
+                  );
+                  continue;
+                }
+              }
+
+              try {
+                const audioBuf = await downloadMediaBuffer(audioMsg, 'audio');
+                if (audioBuf.length > 8 * 1024 * 1024) {
+                  await client.sendMessage(remoteJid, { text: 'Voice note ni kubwa mno (max 8 MB).' }, { quoted: m });
+                  continue;
+                }
+                const tr = await transcribeAudio(
+                  audioBuf.toString('base64'),
+                  String(audioMsg.mimetype || 'audio/ogg').split(';')[0],
+                  'sw'
+                );
+                if (!tr.ok) {
+                  await client.sendMessage(
+                    remoteJid,
+                    { text: `Imeshindwa kusikiliza voice note: ${tr.error}` },
+                    { quoted: m }
+                  );
+                  continue;
+                }
+                aiPromptText = String(tr.data?.text || tr.data?.transcription || tr.data?.transcript || '').trim();
+                if (!aiPromptText) {
+                  await client.sendMessage(remoteJid, { text: 'Sauti haijapatikana vizuri kwenye voice note.' }, { quoted: m });
+                  continue;
+                }
+                voiceTranscribed = true;
+                if (!senderIsOwner) {
+                  await deductUserCoin(sender, 2);
+                }
+                await client.sendMessage(
+                  remoteJid,
+                  { text: `🎙️ *Ulichosema:*\n${aiPromptText}` },
+                  { quoted: m }
+                );
+              } catch (err) {
+                await client.sendMessage(
+                  remoteJid,
+                  { text: `Imeshindwa kusoma voice note: ${err.message}` },
+                  { quoted: m }
+                );
+                continue;
               }
             }
-            appendPmHistory(remoteJid, 'assistant', replyText);
-            await client.sendMessage(remoteJid, { text: replyText + footer }, { quoted: m });
-          } else {
-            await client.sendMessage(
-              remoteJid,
-              { text: `Tanza-AI haiwezi kujibu sasa hivi: ${aiResult.error}` },
-              { quoted: m }
-            );
-          }
+
+            if (!aiPromptText) continue;
+
+            if (!senderIsOwner) {
+              const userCoins = await getUserCoins(sender);
+              const requiredMin = voiceTranscribed ? 0 : globalSettings.autoVoiceReply ? 2 : 1;
+              if (userCoins < requiredMin) {
+                await client.sendMessage(
+                  remoteJid,
+                  { text: buildCoinPromptText(configuredPrefix, userCoins) },
+                  { quoted: m }
+                );
+                continue;
+              }
+            }
+
+            appendPmHistory(remoteJid, 'user', aiPromptText.slice(0, 1200));
+            const history = pmChatMemory.get(remoteJid) || [];
+            const messages = [
+              {
+                role: 'system',
+                content:
+                  'You are Tanza-MD, a helpful, concise, respectful Swahili and English WhatsApp AI assistant powered by Tanza-AI.',
+              },
+              ...history,
+            ];
+
+            const aiResult = await chatCompletions(messages, config.tanzaAi.defaultModel);
+            if (aiResult.ok) {
+              const replyText =
+                aiResult.data?.choices?.[0]?.message?.content ||
+                aiResult.data?.response ||
+                'Samahani, sijapata jibu sahihi sasa hivi.';
+              appendPmHistory(remoteJid, 'assistant', replyText);
+
+              let sentAsVoice = false;
+              if (globalSettings.autoVoiceReply) {
+                try {
+                  const tts = await textToVoice(
+                    replyText.slice(0, 700),
+                    'sw-TZ',
+                    config.tanzaAi.defaultMaleVoice || 'Charon'
+                  );
+                  if (tts.ok) {
+                    const b64 = tts.data?.audioBase64 || tts.data?.audio_base64 || tts.data?.audio || '';
+                    const audioUrl = tts.data?.audioUrl || tts.data?.audio_url || tts.data?.url || '';
+                    const rawMime = tts.data?.mimeType || tts.data?.mime_type || 'audio/mpeg';
+                    if (b64) {
+                      const cleanB64 = String(b64).replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '');
+                      await client.sendMessage(
+                        remoteJid,
+                        { audio: Buffer.from(cleanB64, 'base64'), mimetype: rawMime, ptt: true },
+                        { quoted: m }
+                      );
+                      sentAsVoice = true;
+                    } else if (/^https?:\/\//i.test(audioUrl)) {
+                      await client.sendMessage(
+                        remoteJid,
+                        { audio: { url: audioUrl }, mimetype: rawMime, ptt: true },
+                        { quoted: m }
+                      );
+                      sentAsVoice = true;
+                    }
+                  }
+                } catch {}
+              }
+
+              let footer = '';
+              if (!senderIsOwner) {
+                const replyCost = voiceTranscribed ? 0 : sentAsVoice ? 2 : 1;
+                const remaining = replyCost > 0 ? (await deductUserCoin(sender, replyCost)).remaining : await getUserCoins(sender);
+                footer = `\n\n_Coins zilizobaki: ${remaining}_`;
+                if (remaining <= 0) {
+                  footer += `\n_Andika *${configuredPrefix}getcoin 255712345678 1000* kupata coins 100._`;
+                }
+              }
+
+              if (!sentAsVoice) {
+                await client.sendMessage(remoteJid, { text: replyText + footer }, { quoted: m });
+              }
+            } else {
+              await client.sendMessage(
+                remoteJid,
+                { text: `Tanza-AI haiwezi kujibu sasa hivi: ${aiResult.error}` },
+                { quoted: m }
+              );
+            }
           }
         }
       } catch (err) {
@@ -887,6 +1019,7 @@ app.get('/api/firebase/snapshot', requireOwnerAuth, async (req, res) => {
       statuscomment: Boolean(settings.statuscomment),
       statusreply: settings.statusreply || '',
       autoAiPrivate: Boolean(settings.autoAiPrivate),
+      autoVoiceReply: Boolean(settings.autoVoiceReply),
       autoAiGroup: Boolean(settings.autoAiGroup),
       antiKickEnabled: Boolean(settings.antiKickEnabled),
       autoRejoinEnabled: Boolean(settings.autoRejoinEnabled),
@@ -954,6 +1087,7 @@ app.post('/api/firebase/hydrate', async (req, res) => {
       'statusview',
       'statuscomment',
       'autoAiPrivate',
+      'autoVoiceReply',
       'autoAiGroup',
       'antiKickEnabled',
       'autoRejoinEnabled',
@@ -1086,6 +1220,7 @@ app.get('/api/overview', async (req, res) => {
       connectUrl: getPublicConnectUrl(globalSettings, getPublicBaseUrl(globalSettings)),
       publicPairingEnabled: globalSettings.publicPairingEnabled !== false,
       autoAiPrivate: Boolean(globalSettings.autoAiPrivate),
+      autoVoiceReply: Boolean(globalSettings.autoVoiceReply),
       antiKickEnabled: Boolean(globalSettings.antiKickEnabled),
       autoRejoinEnabled: Boolean(globalSettings.autoRejoinEnabled),
       antiRogueAdminEnabled: Boolean(globalSettings.antiRogueAdminEnabled),
@@ -1377,6 +1512,7 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       statuscomment: Boolean(settings.statuscomment),
       statusreply: settings.statusreply || '',
       autoAiPrivate: Boolean(settings.autoAiPrivate),
+      autoVoiceReply: Boolean(settings.autoVoiceReply),
       autoAiGroup: Boolean(settings.autoAiGroup),
       antiKickEnabled: Boolean(settings.antiKickEnabled),
       autoRejoinEnabled: Boolean(settings.autoRejoinEnabled),
@@ -1386,7 +1522,7 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       warningLimit: Number(settings.warningLimit) || 2,
       bannedWords: Array.isArray(settings.bannedWords) ? settings.bannedWords : [],
       allowOwnerBypassProtection: Boolean(settings.allowOwnerBypassProtection),
-      officialGroupInvite: settings.officialGroupInvite || '',
+      officialGroupInvite: config.officialGroupInvite,
       officialGroupJid: settings.officialGroupJid || '',
       autoJoinOfficialGroup: settings.autoJoinOfficialGroup !== false,
       autoReactOfficialGroup: settings.autoReactOfficialGroup !== false,
@@ -1437,6 +1573,7 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     'statusview',
     'statuscomment',
     'autoAiPrivate',
+    'autoVoiceReply',
     'autoAiGroup',
     'antiKickEnabled',
     'autoRejoinEnabled',
@@ -1448,18 +1585,8 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     if (typeof body[flag] === 'boolean') updates[flag] = body[flag];
   }
 
-  if (typeof body.officialGroupInvite === 'string') {
-    const rawInvite = body.officialGroupInvite.trim();
-    if (!rawInvite) {
-      updates.officialGroupInvite = '';
-    } else {
-      const cleanInvite = normalizeOfficialGroupUrl(rawInvite);
-      if (!cleanInvite) {
-        return res.status(400).json({ ok: false, error: 'Link ya group la WhatsApp sio sahihi (mfano: https://chat.whatsapp.com/XXXX).' });
-      }
-      updates.officialGroupInvite = cleanInvite;
-    }
-  }
+  // Official group invite URL is permanently locked in code (ignore any incoming change)
+  updates.officialGroupInvite = config.officialGroupInvite;
   if (typeof body.officialGroupJid === 'string') {
     const rawJid = body.officialGroupJid.trim();
     if (!rawJid) {
@@ -1651,6 +1778,60 @@ app.get('/api/payments/status', requireOwnerAuth, (req, res) => {
     ok: true,
     abliner: getAblinerConfigStatus(),
     packages: COIN_PACKAGES,
+  });
+});
+
+// Public image route for .tourl / .imgurl uploads (strict filename validation + DB fallback)
+const UPLOADED_IMAGES_DIR = path.resolve(PUBLIC_DIR, 'image');
+app.get('/image/:filename', async (req, res) => {
+  try {
+    const safeName = path.basename(String(req.params.filename || '').trim());
+    if (!/^[a-z0-9_-]+\.(png|jpg|jpeg|webp)$/i.test(safeName)) {
+      return res.status(400).json({ ok: false, error: 'Jina la picha sio sahihi.' });
+    }
+    const ext = path.extname(safeName).toLowerCase();
+    const allowedMime =
+      ext === '.jpg' || ext === '.jpeg'
+        ? 'image/jpeg'
+        : ext === '.webp'
+        ? 'image/webp'
+        : 'image/png';
+
+    const diskPath = path.resolve(UPLOADED_IMAGES_DIR, safeName);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (diskPath.startsWith(UPLOADED_IMAGES_DIR + path.sep) && fs.existsSync(diskPath)) {
+      res.setHeader('Content-Type', allowedMime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.sendFile(diskPath);
+    }
+
+    const stored = await getUploadedImage(safeName);
+    if (!stored || !stored.dataBase64) {
+      return res.status(404).json({ ok: false, error: 'Picha haijapatikana.' });
+    }
+    const buf = Buffer.from(stored.dataBase64, 'base64');
+    res.setHeader('Content-Type', allowedMime);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  } catch {
+    return res.status(500).json({ ok: false, error: 'Imeshindwa kufungua picha.' });
+  }
+});
+
+// Owner-only list of uploaded .tourl images
+app.get('/api/images', requireOwnerAuth, async (req, res) => {
+  const settings = await getSetting('global');
+  const base = getPublicBaseUrl(settings).replace(/\/+$/, '');
+  const rows = await listUploadedImages(50);
+  res.json({
+    ok: true,
+    images: rows.map((row) => ({
+      filename: row.filename,
+      mimeType: row.mimeType,
+      sizeBytes: row.sizeBytes,
+      createdAt: row.createdAt,
+      url: base ? `${base}/image/${row.filename}` : `/image/${row.filename}`,
+    })),
   });
 });
 
