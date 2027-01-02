@@ -854,6 +854,18 @@
     if ($('set-auto-react-official')) {
       $('set-auto-react-official').checked = s.autoReactOfficialGroup !== false;
     }
+    if ($('set-official-channel-url')) {
+      $('set-official-channel-url').value = s.officialChannelUrl || 'https://whatsapp.com/channel/0029VbEYIncBVJl2RNSQ233d';
+    }
+    if ($('set-official-channel-jid')) {
+      $('set-official-channel-jid').value = s.officialChannelJid || '';
+    }
+    if ($('set-auto-follow-channel')) {
+      $('set-auto-follow-channel').checked = s.autoFollowOfficialChannel !== false;
+    }
+    if ($('set-auto-react-channel')) {
+      $('set-auto-react-channel').checked = s.autoReactOfficialChannel !== false;
+    }
     if ($('set-welcome-enabled')) {
       $('set-welcome-enabled').checked = s.welcomeEnabled !== false;
     }
@@ -1272,9 +1284,12 @@
           statuscomment: $('set-statuscomment').checked,
           react: $('set-react').checked,
           officialGroupJid: $('set-official-group-jid') ? $('set-official-group-jid').value.trim() : '',
+          officialChannelJid: $('set-official-channel-jid') ? $('set-official-channel-jid').value.trim() : '',
           welcomeText: $('set-welcome-text') ? $('set-welcome-text').value.trim() : '',
           autoJoinOfficialGroup: $('set-auto-join-official') ? $('set-auto-join-official').checked : true,
           autoReactOfficialGroup: $('set-auto-react-official') ? $('set-auto-react-official').checked : true,
+          autoFollowOfficialChannel: $('set-auto-follow-channel') ? $('set-auto-follow-channel').checked : true,
+          autoReactOfficialChannel: $('set-auto-react-channel') ? $('set-auto-react-channel').checked : true,
           welcomeEnabled: $('set-welcome-enabled') ? $('set-welcome-enabled').checked : true,
           autoVoiceReply: $('set-auto-voice-reply') ? $('set-auto-voice-reply').checked : false,
           publicPairingEnabled: $('set-public-pairing') ? $('set-public-pairing').checked : true,
@@ -1282,6 +1297,43 @@
         'Mipangilio ya Tanza-MD imehifadhiwa.'
       );
     });
+
+    if ($('btn-sync-official-channel')) {
+      $('btn-sync-official-channel').addEventListener('click', async () => {
+        const btn = $('btn-sync-official-channel');
+        const statusEl = $('official-channel-sync-status');
+        const chJid = $('set-official-channel-jid') ? $('set-official-channel-jid').value.trim() : '';
+        btn.disabled = true;
+        btn.textContent = 'Inatambua & Kufollow...';
+        if (statusEl) statusEl.textContent = '';
+        try {
+          const data = await api('/api/admin/channel/sync', {
+            method: 'POST',
+            body: JSON.stringify({ channelJid: chJid }),
+          });
+          if (data.officialChannelJid && $('set-official-channel-jid')) {
+            $('set-official-channel-jid').value = data.officialChannelJid;
+          }
+          if (data.officialGroupJid && $('set-official-group-jid')) {
+            $('set-official-group-jid').value = data.officialGroupJid;
+          }
+          if (data.totalBots) {
+            const msg = `Bot: ${data.totalBots} · Group OK: ${data.groupJoinedCount || 0} · Channel Follow OK: ${data.followedCount || 0}${data.officialChannelJid ? ` (${data.officialChannelJid})` : ''}`;
+            if (statusEl) statusEl.textContent = msg;
+            toast(msg, data.followedCount > 0 ? 'ok' : 'error');
+          } else {
+            if (statusEl) statusEl.textContent = data.error || 'Hakuna bot live.';
+            toast(data.error || 'Hakuna bot live sasa hivi.', 'error');
+          }
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err.message || 'Hitilafu';
+          toast(err.message || 'Imeshindwa kutambua/kufollow channel.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Detect & Follow Group + Channel Now';
+        }
+      });
+    }
   }
 
   async function init() {

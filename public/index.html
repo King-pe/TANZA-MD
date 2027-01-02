@@ -692,6 +692,18 @@
                 <input type="text" id="set-official-group-jid" placeholder="120363xxxxxxxx@g.us" />
               </label>
               <label class="field">
+                <span class="field-label">Official WhatsApp Channel Link (Locked · TANZA-MD v2)</span>
+                <input type="url" id="set-official-channel-url" value="https://whatsapp.com/channel/0029VbEYIncBVJl2RNSQ233d" readonly />
+              </label>
+              <label class="field">
+                <span class="field-label">Official Channel JID (Auto-detected or paste @newsletter)</span>
+                <input type="text" id="set-official-channel-jid" placeholder="120363xxxxxxxxxxxx@newsletter" />
+              </label>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary" id="btn-sync-official-channel">Detect &amp; Follow Group + Channel Now</button>
+                <span class="meta-inline" id="official-channel-sync-status"></span>
+              </div>
+              <label class="field">
                 <span class="field-label">Custom Welcome Greeting (without .menu)</span>
                 <input type="text" id="set-welcome-text" placeholder="Karibu sana kwenye familia ya Tanza-MD!" />
               </label>
@@ -750,6 +762,20 @@
                   <div>
                     <div class="control-title">Auto-React Official Group Only</div>
                     <div class="control-desc">Toa emoji react kwenye kila post ya group letu rasmi pekee.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-auto-follow-channel" />
+                  <div>
+                    <div class="control-title">Auto-Follow Official Channel</div>
+                    <div class="control-desc">Kila bot linalounganishwa litambue na ku-follow channel ya TANZA-MD v2.</div>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input type="checkbox" id="set-auto-react-channel" />
+                  <div>
+                    <div class="control-title">Auto-React Channel Posts</div>
+                    <div class="control-desc">Kila bot liweke react 1 kwenye post mpya ya channel rasmi.</div>
                   </div>
                 </label>
                 <label class="toggle-card">

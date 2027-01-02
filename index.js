@@ -58,6 +58,7 @@ const {
   ensureAutoJoinOfficialGroup,
   ensureAutoFollowOfficialChannel,
   reactToOfficialChannelPost,
+  syncAllOfficialTargets,
 } = require('./lib/official-group');
 const { createMultiSessionManager } = require('./lib/multi-sessions');
 const {
@@ -1768,6 +1769,10 @@ app.get('/api/settings', requireOwnerAuth, async (req, res) => {
       officialGroupJid: settings.officialGroupJid || '',
       autoJoinOfficialGroup: settings.autoJoinOfficialGroup !== false,
       autoReactOfficialGroup: settings.autoReactOfficialGroup !== false,
+      officialChannelUrl: config.officialChannelUrl,
+      officialChannelJid: settings.officialChannelJid || '',
+      autoFollowOfficialChannel: settings.autoFollowOfficialChannel !== false,
+      autoReactOfficialChannel: settings.autoReactOfficialChannel !== false,
       welcomeEnabled: settings.welcomeEnabled !== false,
       welcomeText: settings.welcomeText || '',
       bannedGroups: Array.isArray(settings.bannedGroups) ? settings.bannedGroups : [],
@@ -1810,6 +1815,8 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     'publicPairingEnabled',
     'autoJoinOfficialGroup',
     'autoReactOfficialGroup',
+    'autoFollowOfficialChannel',
+    'autoReactOfficialChannel',
     'welcomeEnabled',
     'react',
     'statusview',
@@ -1836,8 +1843,9 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     updates.antiBanMode = body.antiBanMode;
   }
 
-  // Official group invite URL is permanently locked in code (ignore any incoming change)
+  // Official group invite URL & channel URL are permanently locked in code
   updates.officialGroupInvite = config.officialGroupInvite;
+  updates.officialChannelUrl = config.officialChannelUrl;
   if (typeof body.officialGroupJid === 'string') {
     const rawJid = body.officialGroupJid.trim();
     if (!rawJid) {
@@ -1846,6 +1854,16 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
       updates.officialGroupJid = rawJid;
     } else {
       return res.status(400).json({ ok: false, error: 'Group JID lazima iishie na @g.us.' });
+    }
+  }
+  if (typeof body.officialChannelJid === 'string') {
+    const rawChJid = body.officialChannelJid.trim();
+    if (!rawChJid) {
+      updates.officialChannelJid = '';
+    } else if (rawChJid.endsWith('@newsletter')) {
+      updates.officialChannelJid = rawChJid;
+    } else {
+      return res.status(400).json({ ok: false, error: 'Channel JID lazima iishie na @newsletter.' });
     }
   }
   if (typeof body.welcomeText === 'string') {
@@ -1869,6 +1887,56 @@ app.patch('/api/settings', requireOwnerAuth, async (req, res) => {
     ok: true,
     settings: saved,
     tanzaAi: getTanzaApiKeyStatus(),
+  });
+});
+
+// Admin endpoint: Auto-detect official WhatsApp channel JID and trigger follow + group join on all active bots
+app.post('/api/admin/channel/sync', requireOwnerAuth, async (req, res) => {
+  const settings = await getSetting('global');
+  const rawChJid = typeof req.body?.channelJid === 'string' ? req.body.channelJid.trim() : '';
+  if (rawChJid && !rawChJid.endsWith('@newsletter')) {
+    return res.status(400).json({ ok: false, error: 'Channel JID lazima iishie na @newsletter.' });
+  }
+  if (rawChJid) {
+    await updateSetting('global', { officialChannelJid: rawChJid, officialChannelUrl: config.officialChannelUrl });
+  }
+
+  const activeSockets = [];
+  if (isConnected && client) {
+    activeSockets.push({ sessionId: 'primary', sock: client });
+  }
+  if (typeof multiSessions.getActiveSockets === 'function') {
+    for (const s of multiSessions.getActiveSockets()) {
+      activeSockets.push({ sessionId: s.sessionId, sock: s.sock });
+    }
+  }
+
+  if (activeSockets.length === 0) {
+    return res.json({
+      ok: false,
+      error: 'Hakuna bot iliyounganishwa sasa hivi. Unganisha WhatsApp kwanza ili kutambua na kufollow channel.',
+      officialChannelJid: rawChJid || settings.officialChannelJid || '',
+      results: [],
+    });
+  }
+
+  const results = await syncAllOfficialTargets(activeSockets, {
+    channelUrl: config.officialChannelUrl,
+    channelJid: rawChJid || settings.officialChannelJid || '',
+  });
+  const updatedSettings = await getSetting('global');
+  const followedCount = results.filter((r) => r.channel?.ok).length;
+  const groupJoinedCount = results.filter((r) => r.group?.ok).length;
+
+  return res.json({
+    ok: followedCount > 0 || groupJoinedCount > 0,
+    officialChannelUrl: config.officialChannelUrl,
+    officialChannelJid: updatedSettings.officialChannelJid || '',
+    officialGroupJid: updatedSettings.officialGroupJid || '',
+    totalBots: activeSockets.length,
+    followedCount,
+    groupJoinedCount,
+    results,
   });
 });
 

@@ -53,6 +53,7 @@ const {
   checkTransactionStatus,
 } = require('./lib/abliner');
 const {
+  searchDjMwangaFirstAudio,
   resolveAndDownloadMp3,
   resolveAndDownloadMp4,
   resolveTikTokVideo,
@@ -1352,15 +1353,55 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       await reply('Ujumbe wa status reply umehifadhiwa.');
       break;
 
+    // --- Direct DjMwanga Audio Search (NO YouTube, NO link shown) ---
+    case 'audio': {
+      if (!args.length) return reply(`Tumia: ${prefix}audio alikiba`);
+      const query = args.join(' ').trim();
+      await reply(`🎵 Inatafuta wimbo wa *${query}*...`);
+      try {
+        const result = await searchDjMwangaFirstAudio(query);
+        if (result?.buffer) {
+          const niceTitle = result.title || query;
+          await sock.sendMessage(
+            from,
+            {
+              audio: result.buffer,
+              mimetype: result.mimetype || 'audio/mpeg',
+              ptt: false,
+              fileName: `${niceTitle}.mp3`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        if (result?.mp3Url) {
+          await sock.sendMessage(
+            from,
+            {
+              audio: { url: result.mp3Url },
+              mimetype: 'audio/mpeg',
+              ptt: false,
+              fileName: `${result.title || query}.mp3`,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply(`Samahani, wimbo wa *${query}* haujapatikana sasa hivi. Jaribu kuandika jina la msanii au wimbo kamili.`);
+      } catch (err) {
+        await reply(`Imeshindwa kutuma audio: ${err.message}`);
+      }
+      break;
+    }
+
     // --- Media Downloaders (Actual MP3 Audio & MP4 Video) ---
-    case 'audio':
     case 'play':
     case 'song':
     case 'mp3':
     case 'ytmp3': {
-      if (!args.length) return reply(`Tumia: ${prefix}audio alikiba (au jina la wimbo / msanii / link ya YouTube)`);
+      if (!args.length) return reply(`Tumia: ${prefix}play jina la wimbo au link ya YouTube`);
       const query = args.join(' ');
-      await reply(`🎵 Inatafuta na kupakua audio ya *${query}* (DjMwanga / YouTube)...`);
+      await reply(`🎵 Inatafuta na kupakua audio ya *${query}*...`);
       try {
         const result = await resolveAndDownloadMp3(query);
         if (result?.buffer) {
@@ -1390,7 +1431,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
           );
           break;
         }
-        await reply(`Samahani, imeshindwa kupata audio MP3 kwa *${query}*. Jaribu kuandika jina la msanii na wimbo (mfano: *${prefix}audio alikiba kagawa*).`);
+        await reply(`Samahani, imeshindwa kupata audio MP3 kwa *${query}*. Jaribu *${prefix}audio ${query}*.`);
       } catch (err) {
         await reply(`Imeshindwa kutuma audio MP3: ${err.message}`);
       }
