@@ -55,6 +55,7 @@ const {
 const {
   resolveAndDownloadMp3,
   resolveAndDownloadMp4,
+  resolveTikTokVideo,
   resolveFacebookVideo,
   resolveInstagramVideo,
   resolveTwitterVideo,
@@ -172,7 +173,7 @@ const MENU_CATEGORIES = [
     key: 'general',
     icon: '🌐',
     label: 'GENERAL',
-    commands: ['botstatus', 'coins', 'getcoin', 'habari', 'halihewa', 'help', 'livescore', 'menu', 'mpira', 'news', 'ping', 'private', 'public', 'qrcode', 'tourl', 'translate', 'walink', 'weather', 'zipurl'],
+    commands: ['botstatus', 'coins', 'deploy', 'getcoin', 'habari', 'halihewa', 'help', 'livescore', 'menu', 'mpira', 'news', 'ping', 'private', 'public', 'qrcode', 'repo', 'tourl', 'translate', 'walink', 'weather', 'zipurl'],
   },
   {
     key: 'ai',
@@ -184,7 +185,7 @@ const MENU_CATEGORIES = [
     key: 'media',
     icon: '📥',
     label: 'DOWNLOADERS & MEDIA',
-    commands: ['fb', 'fbdl', 'ig', 'igdl', 'mp3', 'mp4', 'play', 'social', 'song', 'tiktok', 'tt', 'twitter', 'x', 'yt', 'ytmp3', 'ytmp4'],
+    commands: ['audio', 'fb', 'fbdl', 'ig', 'igdl', 'mp3', 'mp4', 'play', 'social', 'song', 'tiktok', 'tt', 'twitter', 'x', 'yt', 'ytmp3', 'ytmp4'],
   },
   {
     key: 'group',
@@ -429,8 +430,8 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
   };
 
   // Commands allowed for paired AI users even when bot is in Private Mode
-  const pairedAllowedCommands = ['menu', 'help', 'ping', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'ai', 'tanza', 'powerful', 'voice', 'transcribe', 'vtt', 'stt', 'totext', 'soma', 'translate', 'code', 'image', 'weather', 'halihewa', 'hewa', 'news', 'habari', 'mpira', 'livescore'];
-  const coinAlwaysAllowed = ['menu', 'help', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'weather', 'halihewa', 'hewa', 'news', 'habari'];
+  const pairedAllowedCommands = ['menu', 'help', 'ping', 'repo', 'deploy', 'botlink', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'ai', 'tanza', 'powerful', 'voice', 'transcribe', 'vtt', 'stt', 'totext', 'soma', 'translate', 'code', 'image', 'weather', 'halihewa', 'hewa', 'clima', 'forecast', 'news', 'habari', 'mpira', 'livescore', 'audio', 'play', 'song', 'mp3'];
+  const coinAlwaysAllowed = ['menu', 'help', 'ping', 'repo', 'deploy', 'botlink', 'coins', 'balance', 'mycoins', 'getcoin', 'buycoin', 'topup', 'weather', 'halihewa', 'hewa', 'clima', 'forecast', 'news', 'habari'];
 
   // Enforce Public / Private Mode (.menu, .help, .coins, .getcoin always work; paired users can use Tanza-AI commands)
   if (globalSettings.mode === 'private' && !senderIsOwner) {
@@ -1305,6 +1306,22 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
     }
 
+    case 'repo':
+    case 'deploy':
+    case 'botlink': {
+      const connectUrl = getPublicConnectUrl(globalSettings, runtimeBaseUrl) || 'https://ais-pre-4kmzmjlx5h2c6xvxkrzgos-13447780219.europe-west1.run.app/connect';
+      await reply(
+        `🚀 *${config.botName} — Deploy & Connect*\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `Unganisha WhatsApp yako bure (Pair Code au QR Scan):\n` +
+        `🔗 *Link ya Connect:* ${connectUrl}\n\n` +
+        `👥 *Official Group:*\n${config.officialGroupInvite}\n\n` +
+        `📢 *Official Channel (TANZA-MD v2):*\n${config.officialChannelUrl}\n\n` +
+        `_Kila mtumiaji anapata bot yake binafsi na prefix yake mwenyewe (${prefix}setprefix)._`
+      );
+      break;
+    }
+
     case 'news':
     case 'habari': {
       const scope = args.join(' ').trim();
@@ -1336,23 +1353,25 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
       break;
 
     // --- Media Downloaders (Actual MP3 Audio & MP4 Video) ---
+    case 'audio':
     case 'play':
     case 'song':
     case 'mp3':
     case 'ytmp3': {
-      if (!args.length) return reply(`Tumia: ${prefix}play jina la wimbo au link ya YouTube`);
+      if (!args.length) return reply(`Tumia: ${prefix}audio alikiba (au jina la wimbo / msanii / link ya YouTube)`);
       const query = args.join(' ');
-      await reply(`🎵 Inapakua audio MP3 ya *${query}*...`);
+      await reply(`🎵 Inatafuta na kupakua audio ya *${query}* (DjMwanga / YouTube)...`);
       try {
         const result = await resolveAndDownloadMp3(query);
         if (result?.buffer) {
+          const niceTitle = result.title || query;
           await sock.sendMessage(
             from,
             {
               audio: result.buffer,
               mimetype: result.mimetype || 'audio/mpeg',
               ptt: false,
-              fileName: `${result.title || 'tanza-audio'}.mp3`,
+              fileName: `${niceTitle}.mp3`,
             },
             { quoted: m }
           );
@@ -1371,7 +1390,7 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
           );
           break;
         }
-        await reply(`Samahani, imeshindwa kupakua faili ya MP3 kwa *${query}* sasa hivi. Jaribu wimbo mwingine au bandika link ya moja kwa moja ya .mp3.`);
+        await reply(`Samahani, imeshindwa kupata audio MP3 kwa *${query}*. Jaribu kuandika jina la msanii na wimbo (mfano: *${prefix}audio alikiba kagawa*).`);
       } catch (err) {
         await reply(`Imeshindwa kutuma audio MP3: ${err.message}`);
       }
@@ -1635,22 +1654,40 @@ async function handleCommand(sock, m, body, prefix = '.', runtimeBaseUrl = '', e
 
     case 'tiktok':
     case 'tt': {
-      if (!args[0]) return reply(`Tumia: ${prefix}tiktok https://vm.tiktok.com/...`);
+      if (!args[0]) return reply(`Tumia: ${prefix}tt https://vm.tiktok.com/... au link ya tiktok.com`);
+      const targetUrl = args[0].trim();
       try {
-        await reply('📥 Inapakua video ya TikTok...');
-        const data = await Tiktok(args[0]);
-        const picked = extractTiktokVideoUrl(data);
-        if (!picked) {
-          return reply('Imeshindwa kupata video. Hakikisha link ni public na sahihi.');
+        await reply('📥 Inapakua video ya TikTok (bila watermark)...');
+        const res = await resolveTikTokVideo(targetUrl);
+        if (!res) {
+          return reply('Imeshindwa kupata video ya TikTok. Hakikisha link ni public na sahihi.');
         }
-        await sock.sendMessage(
-          from,
-          {
-            video: { url: picked.url },
-            caption: `${picked.description}${picked.author ? `\n@${picked.author}` : ''}`,
-          },
-          { quoted: m }
-        );
+        const caption = `🎬 *${res.title || 'TikTok Video'}*${res.author ? `\n@${res.author}` : ''}`;
+        if (res.buffer) {
+          await sock.sendMessage(
+            from,
+            {
+              video: res.buffer,
+              mimetype: 'video/mp4',
+              caption,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        if (res.videoUrl) {
+          await sock.sendMessage(
+            from,
+            {
+              video: { url: res.videoUrl },
+              mimetype: 'video/mp4',
+              caption,
+            },
+            { quoted: m }
+          );
+          break;
+        }
+        await reply('Imeshindwa kupakua faili ya video ya TikTok sasa hivi. Jaribu tena.');
       } catch (err) {
         await reply('Hitilafu ya TikTok: ' + err.message);
       }

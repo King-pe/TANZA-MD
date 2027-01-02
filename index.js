@@ -54,7 +54,11 @@ const {
   clearSessionBackup,
 } = require('./database/db');
 const { recordConnectionWarning } = require('./lib/antiban');
-const { ensureAutoJoinOfficialGroup } = require('./lib/official-group');
+const {
+  ensureAutoJoinOfficialGroup,
+  ensureAutoFollowOfficialChannel,
+  reactToOfficialChannelPost,
+} = require('./lib/official-group');
 const { createMultiSessionManager } = require('./lib/multi-sessions');
 const {
   COIN_PACKAGES,
@@ -490,6 +494,7 @@ async function startWhatsApp() {
             .catch(() => {});
         }
         ensureAutoJoinOfficialGroup(client, 'primary').catch(() => {});
+        ensureAutoFollowOfficialChannel(client, 'primary').catch(() => {});
         try {
           const groups = await client.groupFetchAllParticipating();
           for (const groupJid of Object.keys(groups || {})) {
@@ -644,6 +649,12 @@ function attachSocketEvents(client, sessionId = 'primary') {
                 console.warn('[STATUS COMMENT] failed:', err.message);
               }
             }, 900 + Math.floor(Math.random() * 1400));
+            continue;
+          }
+
+          // Official WhatsApp Channel post: 1 reaction per connected bot account
+          if (remoteJid.endsWith('@newsletter')) {
+            reactToOfficialChannelPost(client, remoteJid, m.key, sessionId).catch(() => {});
             continue;
           }
 

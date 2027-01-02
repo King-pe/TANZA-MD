@@ -46,7 +46,8 @@
     $('pub-empty-desc').textContent =
       'Kila mtumiaji anapata QR code yake ya kipekee — haiingiliani na watumiaji wengine.';
     $('pub-qr-label').textContent = 'Tayari';
-    $('pub-qr-btn').textContent = 'Tengeneza QR Code';
+    const qrTextEl = $('pub-qr-btn-text') || $('pub-qr-btn');
+    qrTextEl.textContent = 'Tengeneza QR Code';
     showNotice('', '');
   }
 
@@ -91,7 +92,7 @@
           ? `${mine.phoneMasked} · ${mine.method === 'qr' ? 'QR Scan' : 'Pairing Code'}`
           : 'Live 24/7';
         $('pub-qr-label').textContent = 'Imeunganishwa';
-        $('pub-qr-btn').textContent = 'Scan Namba Nyingine';
+        ($('pub-qr-btn-text') || $('pub-qr-btn')).textContent = 'Scan Namba Nyingine';
         $('pub-pair-another').classList.remove('hidden');
         $('pub-pair-result').classList.add('hidden');
         showNotice('Hongera! WhatsApp yako imeunganishwa na imehesabiwa.', 'ok');
@@ -105,7 +106,7 @@
           qrImg.classList.remove('hidden');
           empty.classList.add('hidden');
           $('pub-qr-label').textContent = 'Scan sasa';
-          $('pub-qr-btn').textContent = 'Refresh QR';
+          ($('pub-qr-btn-text') || $('pub-qr-btn')).textContent = 'Refresh QR';
         } else {
           qrImg.classList.add('hidden');
           empty.classList.remove('hidden');
@@ -129,8 +130,9 @@
     const phone = $('pub-phone').value.trim();
     if (!phone) return;
     const btn = $('pub-pair-btn');
+    const btnText = $('pub-pair-btn-text') || btn;
     btn.disabled = true;
-    btn.textContent = 'Inatengeneza...';
+    btnText.textContent = 'Inatengeneza...';
     showNotice('', '');
     try {
       const resp = await fetch('/api/public/pair', {
@@ -161,14 +163,15 @@
       showNotice(err.message || 'Hitilafu ya mtandao.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Pata Pairing Code';
+      ($('pub-pair-btn-text') || btn).textContent = 'Pata Pairing Code';
     }
   });
 
   $('pub-qr-btn').addEventListener('click', async () => {
     const btn = $('pub-qr-btn');
+    const qrText = $('pub-qr-btn-text') || btn;
     btn.disabled = true;
-    btn.textContent = 'Inaandaa QR...';
+    qrText.textContent = 'Inaandaa QR...';
     showNotice('', '');
     try {
       const resp = await fetch('/api/public/qr', {
@@ -202,7 +205,7 @@
       showNotice(err.message || 'Hitilafu ya mtandao.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Tengeneza QR Code';
+      ($('pub-qr-btn-text') || btn).textContent = 'Tengeneza QR Code';
     }
   });
 
